@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>KS Attendance</title>
+  <link rel="manifest" href="manifest.json" />
+  <meta name="theme-color" content="#2563eb" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen font-sans select-none">
+
+  <!-- TOP NAVBAR -->
+  <header class="bg-slate-800 border-b border-slate-700 px-4 py-3 flex justify-between items-center sticky top-0 z-30">
+    <div>
+      <h1 class="text-lg font-bold text-blue-400 tracking-wide">KS ATTENDANCE</h1>
+      <p id="liveClock" class="text-xs text-slate-400"></p>
+    </div>
+    <button id="logoutBtn" onclick="logout()" class="hidden text-xs bg-red-600/20 text-red-400 border border-red-500/40 px-3 py-1.5 rounded-lg">
+      Logout
+    </button>
+  </header>
+
+  <!-- LOGIN SCREEN -->
+  <section id="loginView" class="p-6 max-w-md mx-auto mt-10">
+    <div class="bg-slate-800 p-6 rounded-2xl border border-slate-700 shadow-xl">
+      <h2 class="text-xl font-semibold mb-1">Employee & Admin Login</h2>
+      <p class="text-xs text-slate-400 mb-6">Default Admin: ADMIN01 / PIN: 0000 | Staff: EMP01 / PIN: 1234</p>
+      
+      <label class="block text-xs text-slate-400 mb-1">Employee ID</label>
+      <input id="loginCode" type="text" placeholder="e.g. EMP01" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 mb-4 uppercase focus:outline-none focus:border-blue-500" />
+      
+      <label class="block text-xs text-slate-400 mb-1">4-Digit PIN</label>
+      <input id="loginPin" type="password" inputmode="numeric" maxlength="6" placeholder="••••" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 mb-6 focus:outline-none focus:border-blue-500" />
+      
+      <button onclick="login()" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-semibold py-3 rounded-xl transition">
+        Sign In
+      </button>
+      <p id="loginError" class="text-red-400 text-xs mt-3 text-center"></p>
+    </div>
+  </section>
+
+  <!-- EMPLOYEE DASHBOARD -->
+  <section id="empView" class="hidden p-4 max-w-md mx-auto pb-24 space-y-4">
+    <div class="bg-slate-800 p-4 rounded-2xl border border-slate-700">
+      <div class="flex justify-between items-start">
+        <div>
+          <p class="text-xs text-slate-400">Welcome,</p>
+          <h2 id="empName" class="text-lg font-bold"></h2>
+          <p id="empSiteInfo" class="text-xs text-blue-400 mt-1"></p>
+        </div>
+        <span id="todayStatusBadge" class="text-xs px-2.5 py-1 rounded-full bg-slate-700 text-slate-300">Not Punched</span>
+      </div>
+    </div>
+
+    <!-- GPS & ANTI-MOCK STATUS CARD -->
+    <div class="bg-slate-800 p-4 rounded-2xl border border-slate-700 space-y-2">
+      <div class="flex justify-between items-center">
+        <span class="text-xs font-semibold text-slate-300">Live GPS Verification</span>
+        <button onclick="refreshGPS()" class="text-xs text-blue-400 underline">Refresh GPS</button>
+      </div>
+      <p id="gpsStatus" class="text-xs text-amber-400">Acquiring high-accuracy satellite lock...</p>
+      <p id="distanceStatus" class="text-xs text-slate-400"></p>
+    </div>
+
+    <!-- LIVE CAMERA SELFIE & PUNCH -->
+    <div class="bg-slate-800 p-4 rounded-2xl border border-slate-700 text-center space-y-3">
+      <div class="relative w-48 h-48 mx-auto rounded-2xl overflow-hidden bg-slate-900 border-2 border-dashed border-slate-600 flex items-center justify-center">
+        <video id="cameraPreview" autoplay playsinline class="w-full h-full object-cover hidden"></video>
+        <img id="selfiePreview" class="w-full h-full object-cover hidden" />
+        <span id="cameraPlaceholder" class="text-xs text-slate-500 px-4">Live front camera required for attendance</span>
+      </div>
+
+      <div class="flex gap-2 justify-center">
+        <button id="startCamBtn" onclick="startCamera()" class="bg-slate-700 px-4 py-2 rounded-xl text-xs font-medium">
+          1. Open Live Camera
+        </button>
+        <button id="snapBtn" onclick="captureSelfie()" class="hidden bg-emerald-600 px-4 py-2 rounded-xl text-xs font-medium">
+          2. Capture Live Selfie
+        </button>
+      </div>
+
+      <div class="pt-2 grid grid-cols-2 gap-3">
+        <button id="clockInBtn" onclick="handlePunch('IN')" class="bg-blue-600 disabled:opacity-40 py-3 rounded-xl font-bold text-sm">
+          CLOCK IN
+        </button>
+        <button id="clockOutBtn" onclick="handlePunch('OUT')" class="bg-amber-600 disabled:opacity-40 py-3 rounded-xl font-bold text-sm">
+          CLOCK OUT
+        </button>
+      </div>
+      <p id="punchMsg" class="text-xs text-slate-300"></p>
+    </div>
+
+    <!-- MY MONTHLY SUMMARY -->
+    <div class="bg-slate-800 p-4 rounded-2xl border border-slate-700">
+      <h3 class="text-sm font-semibold mb-3">My Attendance This Month</h3>
+      <div class="grid grid-cols-3 gap-2 text-center">
+        <div class="bg-slate-900 p-2.5 rounded-xl">
+          <p id="myPresentCount" class="text-lg font-bold text-emerald-400">0</p>
+          <p class="text-[11px] text-slate-400">Present</p>
+        </div>
+        <div class="bg-slate-900 p-2.5 rounded-xl">
+          <p id="myLateCount" class="text-lg font-bold text-amber-400">0</p>
+          <p class="text-[11px] text-slate-400">Late</p>
+        </div>
+        <div class="bg-slate-900 p-2.5 rounded-xl">
+          <p id="myHoursCount" class="text-lg font-bold text-blue-400">0h</p>
+          <p class="text-[11px] text-slate-400">Worked</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ADMIN DASHBOARD -->
+  <section id="adminView" class="hidden p-4 max-w-2xl mx-auto pb-24 space-y-5">
+    <!-- TODAY LIVE HEADCOUNT -->
+    <div class="grid grid-cols-4 gap-2 text-center">
+      <div class="bg-slate-800 p-3 rounded-xl border border-slate-700">
+        <p id="statTotal" class="text-xl font-bold text-white">0</p>
+        <p class="text-[11px] text-slate-400">Staff</p>
+      </div>
+      <div class="bg-slate-800 p-3 rounded-xl border border-emerald-500/30">
+        <p id="statPresent" class="text-xl font-bold text-emerald-400">0</p>
+        <p class="text-[11px] text-slate-400">Present</p>
+      </div>
+      <div class="bg-slate-800 p-3 rounded-xl border border-red-500/30">
+        <p id="statAbsent" class="text-xl font-bold text-red-400">0</p>
+        <p class="text-[11px] text-slate-400">Absent</p>
+      </div>
+      <div class="bg-slate-800 p-3 rounded-xl border border-amber-500/30">
+        <p id="statHoliday" class="text-xl font-bold text-amber-400">0</p>
+        <p class="text-[11px] text-slate-400">Holidays</p>
+      </div>
+    </div>
+
+    <!-- ADMIN TABS -->
+    <div class="flex gap-2 overflow-x-auto pb-1 text-xs">
+      <button onclick="switchTab('logsTab')" class="tab-btn bg-blue-600 px-3 py-2 rounded-lg font-semibold">Live Logs</button>
+      <button onclick="switchTab('sitesTab')" class="tab-btn bg-slate-800 px-3 py-2 rounded-lg">Locations & Shifts</button>
+      <button onclick="switchTab('staffTab')" class="tab-btn bg-slate-800 px-3 py-2 rounded-lg">Employees</button>
+      <button onclick="switchTab('holidayTab')" class="tab-btn bg-slate-800 px-3 py-2 rounded-lg">Holidays</button>
+    </div>
+
+    <!-- TAB 1: LIVE ATTENDANCE LOGS -->
+    <div id="logsTab" class="admin-tab space-y-3">
+      <div class="flex justify-between items-center">
+        <h3 class="text-sm font-semibold">Today's Attendance & Live Selfies</h3>
+        <button onclick="exportCSV()" class="bg-emerald-600 text-xs px-3 py-1.5 rounded-lg font-medium">Export CSV</button>
+      </div>
+      <div id="logsList" class="space-y-2"></div>
+    </div>
+
+    <!-- TAB 2: MULTI-LOCATION & DUTY TIMINGS -->
+    <div id="sitesTab" class="admin-tab hidden space-y-3">
+      <div class="bg-slate-800 p-4 rounded-xl border border-slate-700 space-y-2">
+        <h3 class="text-sm font-semibold">Add Work Location & Duty Shift</h3>
+        <input id="siteName" placeholder="Site Name (e.g. Warehouse B)" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs" />
+        <div class="grid grid-cols-2 gap-2">
+          <input id="siteLat" type="number" step="any" placeholder="Latitude" class="bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs" />
+          <input id="siteLng" type="number" step="any" placeholder="Longitude" class="bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs" />
+        </div>
+        <button onclick="fillCurrentCoords()" class="text-xs text-blue-400 underline">Use My Current Phone GPS</button>
+        <div class="grid grid-cols-3 gap-2">
+          <div>
+            <label class="text-[10px] text-slate-400">Radius (m)</label>
+            <input id="siteRadius" type="number" value="150" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs" />
+          </div>
+          <div>
+            <label class="text-[10px] text-slate-400">Duty Start</label>
+            <input id="siteStart" type="time" value="09:00" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs" />
+          </div>
+          <div>
+            <label class="text-[10px] text-slate-400">Duty End</label>
+            <input id="siteEnd" type="time" value="18:00" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs" />
+          </div>
+        </div>
+        <button onclick="addLocation()" class="w-full bg-blue-600 py-2 rounded-lg text-xs font-semibold">Save Location & Shift</button>
+      </div>
+      <div id="sitesList" class="space-y-2"></div>
+    </div>
+
+    <!-- TAB 3: EMPLOYEES -->
+    <div id="staffTab" class="admin-tab hidden space-y-3">
+      <div class="bg-slate-800 p-4 rounded-xl border border-slate-700 space-y-2">
+        <h3 class="text-sm font-semibold">Add Employee</h3>
+        <div class="grid grid-cols-2 gap-2">
+          <input id="newEmpCode" placeholder="ID (e.g. EMP02)" class="bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs uppercase" />
+          <input id="newEmpPin" placeholder="PIN (e.g. 1234)" class="bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs" />
+        </div>
+        <input id="newEmpName" placeholder="Full Name" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs" />
+        <select id="newEmpSite" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs"></select>
+        <button onclick="addEmployee()" class="w-full bg-blue-600 py-2 rounded-lg text-xs font-semibold">Create Employee</button>
+      </div>
+      <div id="staffList" class="space-y-2"></div>
+    </div>
+
+    <!-- TAB 4: HOLIDAYS -->
+    <div id="holidayTab" class="admin-tab hidden space-y-3">
+      <div class="bg-slate-800 p-4 rounded-xl border border-slate-700 space-y-2">
+        <h3 class="text-sm font-semibold">Add Company Holiday</h3>
+        <input id="holDate" type="date" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs" />
+        <input id="holTitle" placeholder="Holiday Name (e.g. Republic Day)" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs" />
+        <button onclick="addHoliday()" class="w-full bg-blue-600 py-2 rounded-lg text-xs font-semibold">Add Holiday</button>
+      </div>
+      <div id="holidayList" class="space-y-2"></div>
+    </div>
+  </section>
+
+  <canvas id="compressCanvas" class="hidden"></canvas>
+  <script src="app.js"></script>
+</body>
+</html>
