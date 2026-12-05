@@ -362,13 +362,16 @@ async function loadAdminDashboard() {
     </div>
   `).join('') || '<p class="text-xs text-slate-400">No attendance punches recorded today.</p>';
 
-  // Render Locations & Dropdown
+    // Render Locations & Dropdown
   document.getElementById('sitesList').innerHTML = (sites || []).map(s => `
-    <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between">
+    <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between items-center gap-2">
       <div>
         <p class="font-bold">${s.name}</p>
         <p class="text-slate-400">Shift: ${s.shift_start.slice(0,5)} - ${s.shift_end.slice(0,5)} | Radius: ${s.radius_meters}m</p>
       </div>
+      <button onclick="deleteLocation('${s.id}')" class="bg-red-600/20 hover:bg-red-600/30 text-red-400 border border-red-500/40 px-2.5 py-1 rounded-lg font-medium shrink-0">
+        Delete
+      </button>
     </div>
   `).join('');
 
@@ -378,20 +381,30 @@ async function loadAdminDashboard() {
 
   // Render Staff
   document.getElementById('staffList').innerHTML = (staff || []).map(e => `
-    <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between">
-      <span><b>${e.full_name}</b> (${e.emp_code}) • PIN: ${e.pin_code}</span>
-      <span class="text-blue-400">${e.locations?.name || 'Unassigned'}</span>
+    <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between items-center gap-2">
+      <div>
+        <p><b>${e.full_name}</b> (${e.emp_code}) • PIN: ${e.pin_code}</p>
+        <p class="text-blue-400">${e.locations?.name || 'Unassigned'}</p>
+      </div>
+      <button onclick="deleteEmployee('${e.id}')" class="bg-red-600/20 hover:bg-red-600/30 text-red-400 border border-red-500/40 px-2.5 py-1 rounded-lg font-medium shrink-0">
+        Delete
+      </button>
     </div>
   `).join('');
 
   // Render Holidays
   document.getElementById('holidayList').innerHTML = (holidays || []).map(h => `
-    <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between">
-      <span>${h.title}</span>
-      <span class="text-amber-400">${h.holiday_date}</span>
+    <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between items-center gap-2">
+      <div>
+        <p class="font-medium">${h.title}</p>
+        <p class="text-amber-400">${h.holiday_date}</p>
+      </div>
+      <button onclick="deleteHoliday('${h.id}')" class="bg-red-600/20 hover:bg-red-600/30 text-red-400 border border-red-500/40 px-2.5 py-1 rounded-lg font-medium shrink-0">
+        Delete
+      </button>
     </div>
   `).join('');
-}
+
 
 function fillCurrentCoords() {
   navigator.geolocation.getCurrentPosition(pos => {
@@ -430,21 +443,103 @@ async function addHoliday() {
   });
   loadAdminDashboard();
 }
+async function deleteLocation(id) {
+  if (!confirm('Delete this location? Employees assigned to it will become unassigned.')) return;
+  const { error } = await db.from('locations').delete().eq('id', id);
+  if (error) {
+    alert('Error deleting location: ' + error.message);
+    return;
+  }
+  loadAdminDashboard();
+}
+
+async function deleteEmployee(id) {
+  if (!confirm('Delete this employee and their attendance records?')) return;
+  const { error } = await db.from('employees').delete().eq('id', id);
+  if (error) {
+    alert('Error deleting employee: ' + error.message);
+    return;
+  }
+  loadAdminDashboard();
+}
+
+async function deleteHoliday(id) {
+  if (!confirm('Delete this holiday?')) return;
+  const { error } = await db.from('holidays').delete().eq('id', id);
+  if (error) {
+    alert('Error deleting holiday: ' + error.message);
+    return;
+  }
+  loadAdminDashboard();
+}
 
 async function exportCSV() {
-  const { data } = await db
-    .from('attendance_logs')
-    .select('work_date, status, clock_in, clock_out, total_minutes, employees(emp_code, full_name), locations(name)')
-    .order('work_date', { ascending: false });
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth(); // 0-indexed (11 = Dec)
+  const monthStr = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const monthStart = `${monthStr}-01`;
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const todayStr = now.toISOString().split('T')[0];
+  // Count days elapsed up to today in the current month
+  const elapsedDays = now.getDate();
 
-  let csv = 'Date,EmpCode,Name,Location,Status,ClockIn,ClockOut,Minutes\n';
-  (data || []).forEach(r => {
-    csv += `${r.work_date},${r.employees?.emp_code},"${r.employees?.full_name}","${r.locations?.name}",${r.status},${r.clock_in || ''},${r.clock_out || ''},${r.total_minutes}\n`;
+  const [{ data: staff }, { data: logs }, { data: holidays }] = await Promise.all([
+    db.from('employees').select('id, emp_code, full_name, locations(name)').eq('role', 'employee').eq('is_active', true),
+    db.from('attendance_logs')
+      .select('employee_id, work_date, status, clock_in, clock_out, total_minutes, employees(emp_code, full_name), locations(name)')
+      .gte('work_date', monthStart)
+      .order('work_date', { ascending: true }),
+    db.from('holidays').select('holiday_date, title').gte('holiday_date', monthStart)
+  ]);
+
+  const monthHolidays = (holidays || []).filter(h => h.holiday_date.startsWith(monthStr));
+  const holidayDatesUpToToday = new Set(
+    monthHolidays.filter(h => h.holiday_date <= todayStr).map(h => h.holiday_date)
+  );
+  const holidayCountElapsed = holidayDatesUpToToday.size;
+  const totalHolidaysInMonth = monthHolidays.length;
+
+  let csv = `KS ATTENDANCE MONTHLY SUMMARY REPORT (${monthStr})\n`;
+  csv += `Generated On,${now.toLocaleString()}\n\n`;
+  csv += `EmpCode,Employee Name,Assigned Site,Days Elapsed (Till Today),Holidays (Till Today),Working Days (Till Today),Total Present,On-Time Days,Late Days,Absent Days,Total Worked Hours,Total Holidays in Month\n`;
+
+  (staff || []).forEach(emp => {
+    const empLogs = (logs || []).filter(l => l.employee_id === emp.id && l.work_date.startsWith(monthStr));
+    // Unique dates present (excluding any punch on an official holiday)
+    const presentLogs = empLogs.filter(l => !holidayDatesUpToToday.has(l.work_date));
+    const totalPresent = presentLogs.length;
+    const lateDays = presentLogs.filter(l => l.status === 'Late').length;
+    const onTimeDays = totalPresent - lateDays;
+    const workingDaysElapsed = Math.max(0, elapsedDays - holidayCountElapsed);
+    const absentDays = Math.max(0, workingDaysElapsed - totalPresent);
+    const totalMins = empLogs.reduce((sum, l) => sum + (l.total_minutes || 0), 0);
+    const workedHours = (totalMins / 60).toFixed(2);
+
+    csv += `${emp.emp_code},"${emp.full_name}","${emp.locations?.name || 'Unassigned'}",${elapsedDays},${holidayCountElapsed},${workingDaysElapsed},${totalPresent},${onTimeDays},${lateDays},${absentDays},${workedHours},${totalHolidaysInMonth}\n`;
   });
 
-  const blob = new Blob([csv], { type: 'text/csv' });
+  // Section 2: Detailed Daily Logs
+  csv += `\n\nDAILY PUNCH LOGS (${monthStr})\n`;
+  csv += `Date,EmpCode,Employee Name,Site,Status,Clock In,Clock Out,Worked Minutes,Worked Hours\n`;
+  (logs || []).forEach(r => {
+    const cIn = r.clock_in ? new Date(r.clock_in).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    const cOut = r.clock_out ? new Date(r.clock_out).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    const hrs = ((r.total_minutes || 0) / 60).toFixed(2);
+    csv += `${r.work_date},${r.employees?.emp_code},"${r.employees?.full_name}","${r.locations?.name || ''}",${r.status},${cIn},${cOut},${r.total_minutes || 0},${hrs}\n`;
+  });
+
+  // Section 3: Holiday List for the Month
+  csv += `\n\nHOLIDAYS THIS MONTH (${monthStr})\n`;
+  csv += `Date,Holiday Title\n`;
+  monthHolidays.forEach(h => {
+    csv += `${h.holiday_date},"${h.title}"\n`;
+  });
+
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `KS_Attendance_Report.csv`;
+  a.download = `KS_Attendance_Summary_${monthStr}.csv`;
   a.click();
 }
+
