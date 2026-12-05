@@ -6,6 +6,8 @@
   <meta name="theme-color" content="#0f172a" />
   <title>KS Attendance</title>
   <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/jpeg" href="./icon.jpg" />
+  <link rel="apple-touch-icon" href="./icon.jpg" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
@@ -14,9 +16,12 @@
   <div class="max-w-md mx-auto p-4 pb-16">
     <!-- Top Header -->
     <header class="flex justify-between items-center py-3 mb-4 border-b border-slate-800">
-      <div>
-        <h1 class="text-lg font-extrabold tracking-wide text-blue-400">KS ATTENDANCE</h1>
-        <p id="liveClock" class="text-xs text-slate-400">Loading clock...</p>
+      <div class="flex items-center gap-3">
+        <img src="./icon.jpg" alt="KS Electro Solutions Logo" class="w-10 h-10 rounded-xl object-cover bg-white p-0.5 shrink-0" />
+        <div>
+          <h1 class="text-lg font-extrabold tracking-wide text-blue-400">KS ATTENDANCE</h1>
+          <p id="liveClock" class="text-xs text-slate-400">Loading clock...</p>
+        </div>
       </div>
       <button id="logoutBtn" onclick="logout()" class="hidden bg-red-600/20 text-red-400 border border-red-500/40 px-3 py-1.5 rounded-xl text-xs font-semibold">
         Logout
