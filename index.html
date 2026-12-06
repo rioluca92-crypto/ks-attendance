@@ -38,7 +38,7 @@
 
     <!-- LOGIN VIEW -->
     <section id="loginView" class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl">
-      <h2 class="text-base font-bold text-white mb-1">Staff & Admin Sign In</h2>
+      <h2 class="text-base font-bold text-white mb-1">Staff &amp; Admin Sign In</h2>
       <p class="text-xs text-slate-400 mb-5">Enter your Employee ID and PIN to continue.</p>
 
       <label class="block text-xs text-slate-400 mb-1">Employee ID</label>
@@ -117,12 +117,12 @@
         <button type="button" onclick="document.getElementById('punchToastWrap').classList.add('hidden')" class="text-slate-400 font-bold">✕</button>
       </div>
 
-      <!-- Slide-Up Drawer: Live Selfie Verification (Required for Both Clock In & Clock Out) -->
+      <!-- Slide-Up Drawer: Live Selfie Verification -->
       <div id="drawerSelfie" class="hidden absolute inset-x-0 bottom-14 z-20 bg-slate-900 border-t border-slate-700 rounded-t-3xl p-4 shadow-2xl">
         <div class="flex justify-between items-center mb-2">
           <div>
             <h3 id="selfieDrawerTitle" class="text-sm font-bold text-white">Live Selfie Required</h3>
-            <p class="text-[11px] text-slate-400">Capture a fresh selfie to complete your punch.</p>
+            <p class="text-[11px] text-slate-400">Capture a fresh selfie inside the site geofence.</p>
           </div>
           <button type="button" onclick="closeEmpDrawers()" class="text-xs text-slate-400 font-semibold px-2 py-1">Close ✕</button>
         </div>
@@ -146,19 +146,36 @@
         </div>
 
         <button type="button" id="confirmSelfiePunchBtn" onclick="confirmPendingPunch()" class="hidden w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 rounded-xl text-xs">
-          Confirm & Submit Punch
+          Confirm &amp; Submit Punch
         </button>
       </div>
 
-      <!-- Slide-Up Drawer: Monthly Calendar & History -->
+      <!-- Slide-Up Drawer: Custom Date-Range History & Personal Export -->
       <div id="drawerHistory" class="hidden absolute inset-x-0 bottom-14 z-20 bg-slate-900 border-t border-slate-700 rounded-t-3xl p-4 shadow-2xl space-y-3 max-h-[75vh] overflow-y-auto">
         <div class="flex justify-between items-center">
           <div>
-            <h3 class="text-sm font-bold text-white">My Monthly Attendance & OT</h3>
-            <p id="historyMonthLabel" class="text-[11px] text-slate-400">Current Month</p>
+            <h3 class="text-sm font-bold text-white">My Attendance &amp; OT</h3>
+            <p id="historyMonthLabel" class="text-[11px] text-slate-400">Custom Date Range</p>
           </div>
           <button type="button" onclick="closeEmpDrawers()" class="text-xs text-slate-400 font-semibold px-2 py-1">Close ✕</button>
         </div>
+
+        <div class="bg-slate-800/80 border border-slate-700 rounded-2xl p-3 space-y-2">
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">From Date</label>
+              <input id="empExportStart" type="date" onchange="openHistoryDrawer(false)" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-blue-500" />
+            </div>
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">To Date</label>
+              <input id="empExportEnd" type="date" onchange="openHistoryDrawer(false)" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-blue-500" />
+            </div>
+          </div>
+          <button type="button" onclick="exportMyAttendanceReport()" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2 rounded-xl text-xs">
+            Download My Attendance Sheet (.xlsx)
+          </button>
+        </div>
+
         <div id="empHistoryList" class="space-y-1.5 text-xs"></div>
       </div>
 
@@ -239,7 +256,6 @@
         </div>
       </div>
 
-      <!-- Manual Attendance Form -->
       <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
         <h3 class="text-sm font-bold text-white">Manual Attendance Entry</h3>
 
@@ -278,7 +294,6 @@
         <p id="supMsg" class="text-xs mt-1"></p>
       </div>
 
-      <!-- Today's Punches List for Supervisor -->
       <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2">
         <h3 class="text-sm font-bold text-white">Today's Recorded Punches</h3>
         <div id="supLogsList" class="space-y-2"></div>
@@ -287,7 +302,6 @@
 
     <!-- ADMIN VIEW -->
     <section id="adminView" class="hidden space-y-4">
-      <!-- Top Stats -->
       <div class="grid grid-cols-4 gap-2 text-center">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3">
           <p id="statTotal" class="text-lg font-extrabold text-white">0</p>
@@ -307,15 +321,14 @@
         </div>
       </div>
 
-      <!-- Navigation Tabs -->
       <div class="grid grid-cols-4 gap-2 text-xs font-semibold">
         <button onclick="switchTab('tabLogs')" class="bg-blue-600 text-white py-2.5 px-2 rounded-xl">Live Logs</button>
-        <button onclick="switchTab('tabSites')" class="bg-slate-800 text-slate-200 py-2.5 px-2 rounded-xl">Locations & Shifts</button>
+        <button onclick="switchTab('tabSites')" class="bg-slate-800 text-slate-200 py-2.5 px-2 rounded-xl">Locations &amp; Shifts</button>
         <button onclick="switchTab('tabStaff')" class="bg-slate-800 text-slate-200 py-2.5 px-2 rounded-xl">Employees</button>
         <button onclick="switchTab('tabHolidays')" class="bg-slate-800 text-slate-200 py-2.5 px-2 rounded-xl">Holidays</button>
       </div>
 
-      <!-- TAB 1: LIVE LOGS & DATE-RANGE EXPORT -->
+      <!-- TAB 1: LIVE LOGS, ADD ENTRY & DATE-RANGE EXPORT -->
       <div id="tabLogs" class="admin-tab space-y-3">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
           <div class="flex justify-between items-center">
@@ -323,7 +336,7 @@
             <span class="text-[10px] text-slate-400">IST • Everyday OT</span>
           </div>
           <p class="text-[10px] text-slate-400">
-            <b class="text-emerald-400">.xlsx</b> includes Payroll Summary, Site sheets &amp; <code class="text-slate-200">=SUM(...)</code> formulas; <b class="text-blue-300">.csv</b> exports formatted <code class="text-slate-200">XXh:YYm</code> text.
+            <b class="text-emerald-400">.xlsx</b> includes styled Payroll Summary, Site sheets &amp; <code class="text-slate-200">=SUM(...)</code> formulas; <b class="text-blue-300">.csv</b> exports formatted <code class="text-slate-200">XXh:YYm</code> text.
           </p>
           <div class="grid grid-cols-2 gap-2">
             <div>
@@ -343,6 +356,51 @@
               Export CSV (.csv)
             </button>
           </div>
+        </div>
+
+        <!-- Add Attendance Entry -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
+          <div class="flex justify-between items-center">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Add Attendance Entry</h3>
+            <span class="text-[10px] text-slate-400">24h IST</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">Employee</label>
+              <select id="addLogEmpSelect" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-200"></select>
+            </div>
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">Work Date</label>
+              <input id="addLogDate" type="date" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-200" />
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">Clock In (24h)</label>
+              <input id="addLogClockIn" type="time" value="09:00" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-200" />
+            </div>
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">Clock Out (24h, optional)</label>
+              <input id="addLogClockOut" type="time" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-200" />
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">Status</label>
+              <select id="addLogStatus" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-200">
+                <option value="Present">Present</option>
+                <option value="Late">Late</option>
+                <option value="Half Day">Half Day</option>
+                <option value="Overtime">Overtime (Sunday/Holiday)</option>
+              </select>
+            </div>
+            <div class="flex items-end">
+              <button type="button" onclick="addAttendanceEntry()" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-1.5 px-3 rounded-xl text-xs">
+                + Add Entry
+              </button>
+            </div>
+          </div>
+          <p id="addLogMsg" class="text-xs"></p>
         </div>
 
         <!-- Audit Filters -->
@@ -371,7 +429,7 @@
       <!-- TAB 2: LOCATIONS, SHIFTS & AUTO CLOCK-OUT -->
       <div id="tabSites" class="admin-tab hidden space-y-4">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
-          <h3 class="text-sm font-bold text-white">Add Work Location, Shift & Auto Clock-Out</h3>
+          <h3 class="text-sm font-bold text-white">Add Work Location, Shift &amp; Auto Clock-Out</h3>
           <input id="siteName" type="text" placeholder="Site Name (e.g. NBQ Workshop)" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs" />
 
           <div class="grid grid-cols-2 gap-2">
