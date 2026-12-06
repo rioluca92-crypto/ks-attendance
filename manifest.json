@@ -1,25 +1,24 @@
 {
-  "name": "KS Attendance",
-  "short_name": "KS Attendance",
-  "description": "KS Electro Solutions GPS geofenced and live-selfie staff attendance PWA",
-  "start_url": "./",
-  "scope": "./",
+  "name": "KS Electro Solutions Attendance",
+  "short_name": "KS Electro",
+  "description": "Field & Site Attendance Portal for KS Electro Solutions",
+  "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#ffffff",
-  "theme_color": "#0f172a",
   "orientation": "portrait",
+  "background_color": "#070b14",
+  "theme_color": "#070b14",
   "icons": [
     {
       "src": "./icon.jpg",
       "sizes": "192x192",
       "type": "image/jpeg",
-      "purpose": "any"
+      "purpose": "any maskable"
     },
     {
       "src": "./icon.jpg",
       "sizes": "512x512",
       "type": "image/jpeg",
-      "purpose": "any"
+      "purpose": "any maskable"
     }
   ]
 }
