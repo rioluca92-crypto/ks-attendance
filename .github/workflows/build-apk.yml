@@ -18,9 +18,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -28,9 +25,12 @@ jobs:
 
       - name: Configure Bubblewrap JDK & Android SDK paths
         run: |
-          SDK_PATH="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          echo "Using SDK_PATH=$SDK_PATH and JAVA_HOME=$JAVA_HOME"
-          ls -la "$SDK_PATH"
+          SDK_PATH="/usr/local/lib/android/sdk"
+          if [ ! -e "$SDK_PATH/cmdline-tools/latest" ]; then
+            LATEST_DIR=$(ls -1 "$SDK_PATH/cmdline-tools" | head -n 1)
+            sudo ln -sfn "$SDK_PATH/cmdline-tools/$LATEST_DIR" "$SDK_PATH/cmdline-tools/latest"
+          fi
+          yes | "$SDK_PATH/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           mkdir -p ~/.bubblewrap
           cat << EOF > ~/.bubblewrap/config.json
           {
