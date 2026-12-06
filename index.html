@@ -273,16 +273,24 @@
         </div>
       </div>
 
-      <!-- SUPERVISOR SELF CLOCK IN / OUT -->
+      <!-- SUPERVISOR SELF CLOCK IN / OUT WITH LIVE MAP -->
       <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
         <div class="flex justify-between items-center gap-2">
           <div>
+            <p id="supGeofenceBadgeText" class="text-[10px] font-extrabold tracking-wide uppercase text-rose-400">
+              CHECKING LOCATION...
+            </p>
             <h3 class="text-sm font-bold text-white">My Clock In / Out</h3>
             <p id="supGeoStatus" class="text-[11px] text-slate-400 mt-0.5">Checking site GPS...</p>
           </div>
           <button type="button" onclick="refreshSupervisorGPS()" class="text-[11px] font-bold text-blue-400 bg-blue-500/10 border border-blue-500/30 px-2.5 py-1 rounded-lg">
             Refresh GPS
           </button>
+        </div>
+
+        <!-- Live Supervisor Geofence Map -->
+        <div class="w-full h-44 rounded-xl overflow-hidden border border-slate-700/80 bg-slate-950 relative z-0">
+          <div id="supMapCanvas" class="w-full h-full"></div>
         </div>
 
         <div class="flex items-center justify-between gap-2 bg-slate-800/70 border border-slate-700/80 rounded-xl px-3 py-2.5">
@@ -482,7 +490,7 @@
           </div>
           <div class="grid grid-cols-2 gap-2">
             <div>
-              <label class="block text-[10px] text-slate-400 mb-1">Employee</label>
+              <label class="block text-[10px] text-slate-400 mb-1">Employee / Supervisor</label>
               <select id="addLogEmpSelect" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-200"></select>
             </div>
             <div>

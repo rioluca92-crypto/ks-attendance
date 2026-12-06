@@ -38,6 +38,10 @@ let empMap = null;
 let empUserMarker = null;
 let empSiteCircle = null;
 
+let supMap = null;
+let supUserMarker = null;
+let supSiteCircle = null;
+
 // === ROLE HELPERS ===
 function normalizeRoleKey(roleVal) {
   const raw = String(roleVal || 'employee').trim().toLowerCase().replace(/[\s-]+/g, '_');
@@ -637,7 +641,7 @@ async function initApp() {
   }
 }
 
-// === ANTI-MOCK GPS, STRICT GEOFENCE & MAP ENGINE ===
+// === ANTI-MOCK GPS, STRICT GEOFENCE & MAPS (EMPLOYEE & SUPERVISOR) ===
 function haversineMeters(lat1, lon1, lat2, lon2) {
   const R = 6371000;
   const toRad = deg => (deg * Math.PI) / 180;
@@ -777,6 +781,94 @@ function updateEmployeeGeofenceCard(latitude, longitude, accuracy) {
   }
 }
 
+function initSupervisorMap() {
+  const mapEl = document.getElementById('supMapCanvas');
+  if (!mapEl || typeof L === 'undefined') return;
+
+  const defaultLat = currentLocation?.latitude || 26.48;
+  const defaultLng = currentLocation?.longitude || 90.56;
+
+  if (!supMap) {
+    supMap = L.map('supMapCanvas', { zoomControl: false }).setView([defaultLat, defaultLng], 16);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap'
+    }).addTo(supMap);
+  } else {
+    supMap.setView([defaultLat, defaultLng], 16);
+  }
+
+  if (supSiteCircle) supMap.removeLayer(supSiteCircle);
+  if (currentLocation?.latitude && currentLocation?.longitude) {
+    supSiteCircle = L.circle([currentLocation.latitude, currentLocation.longitude], {
+      radius: currentLocation.radius_meters || 150,
+      color: '#9333ea',
+      fillColor: '#a855f7',
+      fillOpacity: 0.16
+    }).addTo(supMap);
+  }
+
+  setTimeout(() => supMap?.invalidateSize(), 150);
+}
+
+function updateSupervisorGeofenceCard(latitude, longitude, accuracy) {
+  const badgeEl = document.getElementById('supGeofenceBadgeText');
+  const statusEl = document.getElementById('supGeoStatus');
+
+  if (supMap && typeof L !== 'undefined') {
+    if (!supUserMarker) {
+      supUserMarker = L.circleMarker([latitude, longitude], {
+        radius: 8,
+        color: '#ffffff',
+        weight: 2,
+        fillColor: '#9333ea',
+        fillOpacity: 1
+      }).addTo(supMap);
+    } else {
+      supUserMarker.setLatLng([latitude, longitude]);
+    }
+    supMap.panTo([latitude, longitude]);
+  }
+
+  if (!currentLocation || currentLocation.latitude == null || currentLocation.longitude == null) {
+    if (badgeEl) {
+      badgeEl.className = 'text-[10px] font-extrabold tracking-wide uppercase text-amber-400';
+      badgeEl.innerText = 'UNASSIGNED SITE';
+    }
+    if (statusEl) {
+      statusEl.className = 'text-[11px] text-amber-300 mt-0.5';
+      statusEl.innerText = `No site assigned • GPS ±${Math.round(accuracy)}m`;
+    }
+    return;
+  }
+
+  const dist = Math.round(
+    haversineMeters(latitude, longitude, currentLocation.latitude, currentLocation.longitude)
+  );
+  const allowed = Number(currentLocation.radius_meters || 150);
+  const insideZone = dist <= allowed;
+
+  if (insideZone) {
+    if (badgeEl) {
+      badgeEl.className = 'text-[10px] font-extrabold tracking-wide uppercase text-emerald-400';
+      badgeEl.innerText = 'AUTHORISED LOCATION';
+    }
+    if (statusEl) {
+      statusEl.className = 'text-[11px] text-emerald-400 mt-0.5';
+      statusEl.innerText = `✓ Inside ${currentLocation.name}: ${dist}m away (Max ${allowed}m)`;
+    }
+  } else {
+    if (badgeEl) {
+      badgeEl.className = 'text-[10px] font-extrabold tracking-wide uppercase text-rose-400';
+      badgeEl.innerText = 'UNAUTHORISED LOCATION';
+    }
+    if (statusEl) {
+      statusEl.className = 'text-[11px] text-rose-400 mt-0.5';
+      statusEl.innerText = `${dist}m away from ${currentLocation.name} (Must be within ${allowed}m)`;
+    }
+  }
+}
+
 function refreshGPS() {
   const statusEl = document.getElementById('gpsStatus');
   const inBtn = document.getElementById('clockInBtn');
@@ -852,6 +944,7 @@ function refreshGPS() {
         statusEl.innerText = `✓ Live GPS (±${Math.round(accuracy)}m)`;
       }
       updateEmployeeGeofenceCard(latitude, longitude, accuracy);
+      updateSupervisorGeofenceCard(latitude, longitude, accuracy);
     },
     () => {
       if (statusEl) {
@@ -871,20 +964,12 @@ function refreshGPS() {
 function refreshSupervisorGPS() {
   refreshGPS();
   setTimeout(() => {
-    const statusEl = document.getElementById('supGeoStatus');
-    if (!statusEl) return;
     if (!liveCoords) {
-      statusEl.className = 'text-[11px] text-amber-400 mt-0.5';
-      statusEl.innerText = 'Waiting for live GPS lock...';
-      return;
-    }
-    const geo = validatePunchGeofence('IN');
-    if (geo.ok) {
-      statusEl.className = 'text-[11px] text-emerald-400 mt-0.5';
-      statusEl.innerText = `✓ Inside ${currentLocation.name} (${geo.distanceMeters}m / ${geo.allowedRadius}m max)`;
-    } else {
-      statusEl.className = 'text-[11px] text-rose-400 mt-0.5';
-      statusEl.innerText = geo.message.replace(/^❌\s*/, '');
+      const statusEl = document.getElementById('supGeoStatus');
+      if (statusEl) {
+        statusEl.className = 'text-[11px] text-amber-400 mt-0.5';
+        statusEl.innerText = 'Waiting for live GPS lock...';
+      }
     }
   }, 600);
 }
@@ -1407,8 +1492,7 @@ function applySelfieDrawerLayout() {
 
   const isSup = isSupervisorRole(currentUser?.role);
   if (isSup) {
-    drawer.className =
-      'fixed inset-0 z-50 bg-black/80 flex flex-col justify-end';
+    drawer.className = 'fixed inset-0 z-50 bg-black/80 flex flex-col justify-end';
     drawer.onclick = e => {
       if (e.target === drawer) cancelSelfieDrawer();
     };
@@ -1892,31 +1976,47 @@ async function handlePunch(type) {
   }
 }
 
-// === SUPERVISOR DASHBOARD, SELF-PUNCH, HISTORY, PIN & EXPORT ===
+// === SUPERVISOR DASHBOARD, LIVE MAP, SELF-PUNCH, HISTORY, PIN & EXPORT ===
 async function loadSupervisorDashboard() {
   const ownSiteId = currentUser.assigned_location_id || null;
   document.getElementById('supName').innerText = `${currentUser.full_name} (${currentUser.emp_code})`;
   document.getElementById('supSiteInfo').innerText =
     `Site: ${currentLocation?.name || (ownSiteId ? 'Assigned Site' : 'No Site Assigned')}`;
 
+  initSupervisorMap();
   refreshSupervisorGPS();
 
   const empSelect = document.getElementById('supEmpSelect');
   const logsContainer = document.getElementById('supLogsList');
+  const today = getISTDateString();
 
   if (!ownSiteId) {
     if (empSelect) {
       empSelect.innerHTML = '<option value="">No site assigned to supervisor</option>';
     }
+    const { data: selfOnlyLog } = await db
+      .from('attendance_logs')
+      .select('*')
+      .eq('employee_id', currentUser.id)
+      .eq('work_date', today)
+      .maybeSingle();
+
     if (logsContainer) {
-      logsContainer.innerHTML =
-        '<p class="text-xs text-amber-400">No site assigned to your profile. Contact admin to assign a site.</p>';
+      logsContainer.innerHTML = selfOnlyLog
+        ? `
+          <div class="bg-slate-800 p-3 rounded-xl border border-purple-500/50 text-xs flex justify-between items-center gap-2">
+            <div>
+              <p class="font-bold text-white">${currentUser.full_name} (${currentUser.emp_code}) <span class="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-purple-500/25 text-purple-200">You</span></p>
+              <p class="text-slate-400">In: ${formatISTTime12(selfOnlyLog.clock_in)} ${selfOnlyLog.clock_out ? `• Out: ${formatISTTime12(selfOnlyLog.clock_out)} (${formatDurationHHMM(selfOnlyLog.total_minutes)})` : ''}</p>
+            </div>
+            <span class="px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 font-medium shrink-0">${selfOnlyLog.status}</span>
+          </div>
+        `
+        : '<p class="text-xs text-amber-400">No site assigned to your profile. Contact admin to assign a site.</p>';
     }
     loadSupervisorSelfHistory(false);
     return;
   }
-
-  const today = getISTDateString();
 
   const [{ data: allSiteStaff }, { data: logs }, { data: selfLog }] = await Promise.all([
     db
@@ -1963,9 +2063,23 @@ async function loadSupervisorDashboard() {
 
   const ownSiteLogs = (logs || []).filter(
     l =>
-      String(l.location_id) === String(ownSiteId) &&
-      (!l.employees?.assigned_location_id || String(l.employees.assigned_location_id) === String(ownSiteId))
+      String(l.employee_id) === String(currentUser.id) ||
+      (String(l.location_id) === String(ownSiteId) &&
+        (!l.employees?.assigned_location_id ||
+          String(l.employees.assigned_location_id) === String(ownSiteId)))
   );
+
+  // Ensure supervisor's own punch is always shown even if location_id was null
+  if (selfLog && !ownSiteLogs.some(l => String(l.id) === String(selfLog.id))) {
+    ownSiteLogs.unshift({
+      ...selfLog,
+      employees: {
+        full_name: currentUser.full_name,
+        emp_code: currentUser.emp_code,
+        assigned_location_id: ownSiteId
+      }
+    });
+  }
 
   empSelect.innerHTML =
     staff
@@ -1977,11 +2091,15 @@ async function loadSupervisorDashboard() {
 
   logsContainer.innerHTML =
     ownSiteLogs
-      .map(
-        l => `
-      <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between items-center gap-2">
+      .map(l => {
+        const isSelf = String(l.employee_id) === String(currentUser.id);
+        return `
+      <div class="bg-slate-800 p-3 rounded-xl border ${isSelf ? 'border-purple-500/50' : 'border-slate-700'} text-xs flex justify-between items-center gap-2">
         <div>
-          <p class="font-bold text-white">${l.employees?.full_name} (${l.employees?.emp_code})</p>
+          <p class="font-bold text-white">
+            ${l.employees?.full_name} (${l.employees?.emp_code})
+            ${isSelf ? '<span class="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-purple-500/25 text-purple-200">You</span>' : ''}
+          </p>
           <p class="text-slate-400">
             In: ${formatISTTime12(l.clock_in)}
             ${l.clock_out ? ` • Out: ${formatISTTime12(l.clock_out)} (${formatDurationHHMM(l.total_minutes)})` : ''}
@@ -1989,8 +2107,8 @@ async function loadSupervisorDashboard() {
         </div>
         <span class="px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 font-medium shrink-0">${l.status}</span>
       </div>
-    `
-      )
+    `;
+      })
       .join('') || '<p class="text-xs text-slate-400">No punches recorded today for your site.</p>';
 
   loadSupervisorSelfHistory(false);
@@ -2680,7 +2798,10 @@ function renderAdminLogs(logs) {
       </div>
       <div class="flex-1 text-xs min-w-0">
         <div class="flex justify-between items-start gap-1.5">
-          <p class="font-bold text-white truncate">${l.employees?.full_name} (${l.employees?.emp_code})</p>
+          <p class="font-bold text-white truncate">
+            ${l.employees?.full_name} (${l.employees?.emp_code})
+            ${isSupervisorRole(l.employees?.role) ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[10px]">Supervisor</span>' : ''}
+          </p>
           <div class="flex gap-1 shrink-0">
             ${
               !l.clock_out
@@ -2898,7 +3019,7 @@ async function loadAdminDashboard() {
     db.from('employees').select('*, locations(name)').order('emp_code', { ascending: true }),
     db
       .from('attendance_logs')
-      .select('*, employees(full_name, emp_code), locations(name, shift_end, auto_clock_out, auto_clock_out_next_day, ot_grace_minutes, half_day_minutes)')
+      .select('*, employees(full_name, emp_code, role), locations(name, shift_end, auto_clock_out, auto_clock_out_next_day, ot_grace_minutes, half_day_minutes)')
       .eq('work_date', today),
     db.from('locations').select('*'),
     db.from('holidays').select('*').order('holiday_date', { ascending: true })
@@ -2908,12 +3029,11 @@ async function loadAdminDashboard() {
   adminStaffCache = staff || [];
   const siteNameById = new Map(adminSitesCache.map(s => [s.id, s.name]));
 
-  const employeeOnlyList = adminStaffCache.filter(
-    e => !isSupervisorRole(e.role) && !isAdminRole(e.role)
-  );
+  // Include Supervisors + Field Staff in Admin stats and manual entry dropdown
+  const reportableStaffList = adminStaffCache.filter(e => !isAdminRole(e.role));
   const isHolidayToday = (holidays || []).some(h => h.holiday_date === today && !h.location_id);
   const isSundayToday = isSundayDateStr(today);
-  const totalStaff = employeeOnlyList.length;
+  const totalStaff = reportableStaffList.length;
   const presentCount = logs?.length || 0;
   const absentCount = isHolidayToday || isSundayToday ? 0 : Math.max(0, totalStaff - presentCount);
 
@@ -2934,8 +3054,8 @@ async function loadAdminDashboard() {
   const addEmpEl = document.getElementById('addLogEmpSelect');
   if (addEmpEl) {
     const prevEmp = addEmpEl.value;
-    addEmpEl.innerHTML = employeeOnlyList
-      .map(e => `<option value="${e.id}">${e.full_name} (${e.emp_code})</option>`)
+    addEmpEl.innerHTML = reportableStaffList
+      .map(e => `<option value="${e.id}">${e.full_name} (${e.emp_code}) • ${getRoleLabel(e.role)}</option>`)
       .join('');
     if (prevEmp) addEmpEl.value = prevEmp;
   }
@@ -3440,7 +3560,7 @@ async function deleteHoliday(id) {
   loadAdminDashboard();
 }
 
-// === DATE-RANGE MULTI-SHEET WORKBOOK & CSV EXPORT ===
+// === DATE-RANGE MULTI-SHEET WORKBOOK & CSV EXPORT (INCLUDES SUPERVISORS) ===
 function enumerateDateRange(startStr, endStr) {
   const dates = [];
   const [sy, sm, sd] = startStr.split('-').map(Number);
@@ -3513,7 +3633,7 @@ async function gatherReportData() {
     db
       .from('attendance_logs')
       .select(
-        'employee_id, location_id, work_date, status, clock_in, clock_out, total_minutes, selfie_url, out_selfie_url, employees(emp_code, full_name), locations(name, shift_end, auto_clock_out, auto_clock_out_next_day, ot_grace_minutes, half_day_minutes)'
+        'employee_id, location_id, work_date, status, clock_in, clock_out, total_minutes, selfie_url, out_selfie_url, employees(emp_code, full_name, role), locations(name, shift_end, auto_clock_out, auto_clock_out_next_day, ot_grace_minutes, half_day_minutes)'
       )
       .gte('work_date', startDate)
       .lte('work_date', endDate)
@@ -3533,7 +3653,7 @@ async function gatherReportData() {
   const allDates = enumerateDateRange(startDate, endDate);
   const holidayMap = buildHolidayMapForSite(holidays || [], null);
   const sundayDates = allDates.filter(d => isSundayDateStr(d));
-  const fieldStaff = (staff || []).filter(e => !isSupervisorRole(e.role) && !isAdminRole(e.role));
+  const reportableStaff = (staff || []).filter(e => !isAdminRole(e.role));
 
   return {
     startDate,
@@ -3543,7 +3663,7 @@ async function gatherReportData() {
     sundayCount: sundayDates.length,
     holidayCount: (holidays || []).length,
     holidayMap,
-    staff: fieldStaff,
+    staff: reportableStaff,
     logs: logs || [],
     holidays: holidays || [],
     sites: sites || []
@@ -3743,7 +3863,7 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
   const r2 = new Array(totalCols).fill('');
   displayStaff.forEach((emp, idx) => {
     const cStart = 2 + idx * colsPerEmp;
-    r2[cStart] = 'Member';
+    r2[cStart] = isSupervisorRole(emp.role) ? 'Supervisor' : 'Member';
     r2[cStart + 1] = emp.emp_code !== '-' ? `${emp.full_name} (${emp.emp_code})` : emp.full_name;
     merges.push({ s: { r: 2, c: cStart + 1 }, e: { r: 2, c: cStart + 2 } });
   });
@@ -4178,7 +4298,7 @@ function buildEmployeePayrollSummarySheet(data) {
 
   data.staff.forEach(emp => {
     const empHolMap = buildHolidayMapForSite(data.holidays || [], emp.assigned_location_id || null);
-    const empHolCount = empHolMap.size;
+    const empHolidayCount = empHolMap.size;
 
     let fullDays = 0;
     let halfDays = 0;
@@ -4189,7 +4309,6 @@ function buildEmployeePayrollSummarySheet(data) {
     data.allDates.forEach(dateStr => {
       const isSunday = isSundayDateStr(dateStr);
       const isHoliday = empHolMap.has(dateStr);
-      const isFuture = dateStr > data.todayStr;
       const log = logLookup.get(`${emp.id}_${dateStr}`);
 
       if (log) {
@@ -4200,18 +4319,18 @@ function buildEmployeePayrollSummarySheet(data) {
           if (log.clock_out && isHalfDayWorked(log, false)) halfDays += 1;
           else fullDays += 1;
         }
-      } else if (!isSunday && !isHoliday && !isFuture) {
+      } else if (!isSunday && !isHoliday && dateStr <= data.todayStr) {
         leaveDays += 1;
       }
     });
 
-    const presentDays = fullDays + halfDays * 0.5;
+    const presentScore = fullDays + halfDays * 0.5;
     sumFull += fullDays;
     sumHalf += halfDays;
-    sumPresent += presentDays;
+    sumPresent += presentScore;
     sumLeave += leaveDays;
     sumSundays += data.sundayCount;
-    sumHolidays += empHolCount;
+    sumHolidays += empHolidayCount;
     sumOtMins += totalOtMins;
     sumWorkedMins += totalWorkedMins;
 
@@ -4222,10 +4341,10 @@ function buildEmployeePayrollSummarySheet(data) {
       emp.locations?.name || 'Unassigned',
       fullDays,
       halfDays,
-      presentDays,
+      presentScore,
       leaveDays,
       data.sundayCount,
-      empHolCount,
+      empHolidayCount,
       minutesToExcelDayFraction(totalOtMins),
       formatDurationHHMM(totalWorkedMins)
     ]);
@@ -4233,33 +4352,31 @@ function buildEmployeePayrollSummarySheet(data) {
 
   const dataEndRowIdx = rows.length - 1;
   const totalRowIdx = rows.length;
-  const excelStartRow = dataStartRowIdx + 1;
-  const excelEndRow = dataEndRowIdx + 1;
-
   rows.push([
     'TOTAL',
-    `${data.staff.length} Staff`,
+    `${data.staff.length} Staff Member(s)`,
     '',
-    'All Sites',
-    { f: `SUM(E${excelStartRow}:E${excelEndRow})`, v: sumFull },
-    { f: `SUM(F${excelStartRow}:F${excelEndRow})`, v: sumHalf },
-    { f: `SUM(G${excelStartRow}:G${excelEndRow})`, v: sumPresent },
-    { f: `SUM(H${excelStartRow}:H${excelEndRow})`, v: sumLeave },
-    { f: `SUM(I${excelStartRow}:I${excelEndRow})`, v: sumSundays },
-    { f: `SUM(J${excelStartRow}:J${excelEndRow})`, v: sumHolidays },
-    { f: `SUM(K${excelStartRow}:K${excelEndRow})`, v: minutesToExcelDayFraction(sumOtMins), z: otNumFmt },
+    '',
+    sumFull,
+    sumHalf,
+    sumPresent,
+    sumLeave,
+    sumSundays,
+    sumHolidays,
+    minutesToExcelDayFraction(sumOtMins),
     formatDurationHHMM(sumWorkedMins)
   ]);
 
   const ws = XLSX.utils.aoa_to_sheet(rows);
   ws['!merges'] = [
     { s: { r: 0, c: 0 }, e: { r: 0, c: lastCol } },
-    { s: { r: 1, c: 0 }, e: { r: 1, c: lastCol } }
+    { s: { r: 1, c: 0 }, e: { r: 1, c: lastCol } },
+    { s: { r: totalRowIdx, c: 1 }, e: { r: totalRowIdx, c: 3 } }
   ];
   ws['!rows'] = [
     { hpt: 28 },
     { hpt: 20 },
-    { hpt: 24 },
+    { hpt: 26 },
     ...data.staff.map(() => ({ hpt: 20 })),
     { hpt: 24 }
   ];
@@ -4267,138 +4384,123 @@ function buildEmployeePayrollSummarySheet(data) {
   ws['!pageSetup'] = { orientation: 'landscape', paperSize: 9, fitToWidth: 1, fitToHeight: 0 };
   ws['!sheetViews'] = [{ showGridLines: true }];
   ws['!cols'] = [
-    { wch: 12 },
+    { wch: 13 },
     { wch: 24 },
     { wch: 18 },
     { wch: 20 },
-    { wch: 11 },
-    { wch: 11 },
-    { wch: 18 },
     { wch: 12 },
-    { wch: 10 },
-    { wch: 10 },
+    { wch: 12 },
+    { wch: 18 },
+    { wch: 13 },
+    { wch: 11 },
+    { wch: 11 },
     { wch: 14 },
     { wch: 18 }
   ];
 
-  for (let c = 0; c <= lastCol; c++) {
-    const a0 = XLSX.utils.encode_cell({ r: 0, c });
-    const a1 = XLSX.utils.encode_cell({ r: 1, c });
-    const a2 = XLSX.utils.encode_cell({ r: 2, c });
-    if (ws[a0]) ws[a0].s = styles.bannerTitle;
-    if (ws[a1]) ws[a1].s = styles.subBanner;
-    if (ws[a2]) ws[a2].s = styles.tableHeader;
-  }
+  const r1Excel = dataStartRowIdx + 1;
+  const r2Excel = dataEndRowIdx + 1;
 
-  for (let r = dataStartRowIdx; r <= dataEndRowIdx; r++) {
-    const even = (r - dataStartRowIdx) % 2 === 1;
-    for (let c = 0; c <= lastCol; c++) {
+  for (let r = 0; r < rows.length; r++) {
+    for (let c = 0; c < headers.length; c++) {
       const addr = XLSX.utils.encode_cell({ r, c });
-      if (!ws[addr]) continue;
-      if (c === 0) ws[addr].s = styles.textBoldLeft(even);
-      else if (c === 1 || c === 2 || c === 3) ws[addr].s = styles.textLeft(even);
-      else if (c === 6 || c === 11) ws[addr].s = styles.presentBold(even);
-      else if (c === 7) ws[addr].s = styles.leaveBold(even);
-      else if (c === 10) {
-        ws[addr].t = 'n';
-        ws[addr].z = otNumFmt;
-        ws[addr].s = styles.otHighlight(even);
-      } else ws[addr].s = styles.numCenter(even);
-    }
-  }
+      if (!ws[addr]) ws[addr] = { t: 's', v: '' };
 
-  for (let c = 0; c <= lastCol; c++) {
-    const addr = XLSX.utils.encode_cell({ r: totalRowIdx, c });
-    if (!ws[addr]) continue;
-    if (c === 0 || c === 1 || c === 2 || c === 3) ws[addr].s = styles.totalRowLabel;
-    else if (c === 6 || c === 11) ws[addr].s = styles.totalRowPresent;
-    else if (c === 7) ws[addr].s = styles.totalRowLeave;
-    else if (c === 10) ws[addr].s = styles.totalRowOT;
-    else ws[addr].s = styles.totalRowNum;
+      if (r === 0) {
+        ws[addr].s = styles.bannerTitle;
+      } else if (r === 1) {
+        ws[addr].s = styles.subBanner;
+      } else if (r === 2) {
+        ws[addr].s = styles.tableHeader;
+      } else if (r === totalRowIdx) {
+        if (c >= 4 && c <= 10 && dataEndRowIdx >= dataStartRowIdx) {
+          const colLetter = XLSX.utils.encode_col(c);
+          ws[addr].t = 'n';
+          ws[addr].f = `SUM(${colLetter}${r1Excel}:${colLetter}${r2Excel})`;
+        }
+        if (c === 6) ws[addr].s = styles.totalRowPresent;
+        else if (c === 7) ws[addr].s = styles.totalRowLeave;
+        else if (c === 10) {
+          ws[addr].z = otNumFmt;
+          ws[addr].s = styles.totalRowOT;
+        } else if (c <= 3) ws[addr].s = styles.totalRowLabel;
+        else ws[addr].s = styles.totalRowNum;
+      } else {
+        const even = (r - 3) % 2 === 1;
+        if (c === 10) {
+          ws[addr].t = 'n';
+          ws[addr].z = otNumFmt;
+          ws[addr].s = styles.otHighlight(even);
+        } else if (c === 6) {
+          ws[addr].s = styles.presentBold(even);
+        } else if (c === 7) {
+          ws[addr].s = styles.leaveBold(even);
+        } else if (c === 0 || c === 1) {
+          ws[addr].s = styles.textBoldLeft(even);
+        } else if (c === 2 || c === 3) {
+          ws[addr].s = styles.textLeft(even);
+        } else {
+          ws[addr].s = styles.numCenter(even);
+        }
+      }
+    }
   }
 
   return ws;
 }
 
-function sanitizeSheetName(name, fallback = 'Sheet') {
-  const cleaned = String(name || fallback)
+function makeUniqueSheetName(rawName, usedNames) {
+  const cleaned = String(rawName || 'Site')
     .replace(/[\\/?*[\]:]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return (cleaned || fallback).slice(0, 31);
-}
-
-function getUniqueSheetName(desiredName, usedNamesSet) {
-  const base = sanitizeSheetName(desiredName, 'Site');
-  if (!usedNamesSet.has(base)) {
-    usedNamesSet.add(base);
-    return base;
-  }
+    .trim()
+    .slice(0, 28) || 'Site';
+  let candidate = cleaned;
   let counter = 2;
-  while (counter < 100) {
-    const suffix = ` (${counter})`;
-    const candidate = `${base.slice(0, 31 - suffix.length)}${suffix}`;
-    if (!usedNamesSet.has(candidate)) {
-      usedNamesSet.add(candidate);
-      return candidate;
-    }
+  while (usedNames.has(candidate.toLowerCase())) {
+    const suffix = ` ${counter}`;
+    candidate = `${cleaned.slice(0, 31 - suffix.length)}${suffix}`;
     counter += 1;
   }
-  return `Site_${Date.now().toString().slice(-4)}`;
+  usedNames.add(candidate.toLowerCase());
+  return candidate;
 }
 
 async function exportSiteWorkbook() {
   if (typeof XLSX === 'undefined') {
-    alert('Excel export library failed to load. Using CSV export instead.');
-    return exportCSV();
+    return alert('Excel library still loading. Please check internet connection and try again.');
   }
 
   const data = await gatherReportData();
   if (!data) return;
 
   const wb = XLSX.utils.book_new();
-  const usedSheetNames = new Set();
+  const usedNames = new Set();
 
   const summarySheet = buildEmployeePayrollSummarySheet(data);
-  XLSX.utils.book_append_sheet(
-    wb,
-    summarySheet,
-    getUniqueSheetName('Payroll Summary', usedSheetNames)
-  );
+  XLSX.utils.book_append_sheet(wb, summarySheet, makeUniqueSheetName('Payroll Summary', usedNames));
 
-  const allSitesMatrix = buildStyledMatrixSheet(data, null, 'All Sites');
-  XLSX.utils.book_append_sheet(
-    wb,
-    allSitesMatrix.ws,
-    getUniqueSheetName('All Sites', usedSheetNames)
-  );
+  const { ws: allSitesSheet } = buildStyledMatrixSheet(data, null, 'All Sites', { forCsv: false });
+  XLSX.utils.book_append_sheet(wb, allSitesSheet, makeUniqueSheetName('All Sites', usedNames));
 
   (data.sites || []).forEach(site => {
-    const siteMatrix = buildStyledMatrixSheet(data, site.id, site.name);
-    XLSX.utils.book_append_sheet(
-      wb,
-      siteMatrix.ws,
-      getUniqueSheetName(site.name, usedSheetNames)
-    );
+    const { ws } = buildStyledMatrixSheet(data, site.id, site.name, { forCsv: false });
+    XLSX.utils.book_append_sheet(wb, ws, makeUniqueSheetName(site.name, usedNames));
   });
 
   const unassignedStaff = data.staff.filter(e => !e.assigned_location_id);
   if (unassignedStaff.length > 0) {
     const unassignedData = { ...data, staff: unassignedStaff };
-    const unSheet = buildStyledMatrixSheet(unassignedData, null, 'Unassigned');
-    XLSX.utils.book_append_sheet(
-      wb,
-      unSheet.ws,
-      getUniqueSheetName('Unassigned', usedSheetNames)
-    );
+    const { ws } = buildStyledMatrixSheet(unassignedData, null, 'Unassigned Site', { forCsv: false });
+    XLSX.utils.book_append_sheet(wb, ws, makeUniqueSheetName('Unassigned', usedNames));
   }
 
-  XLSX.writeFile(wb, `KS_Attendance_Report_${data.startDate}_to_${data.endDate}.xlsx`);
+  const fileName = `KS_Attendance_Timesheet_${data.startDate}_to_${data.endDate}.xlsx`;
+  XLSX.writeFile(wb, fileName);
 }
 
-function csvEscape(val) {
+function csvCell(val) {
   const str = String(val ?? '');
-  if (/[",\n\r]/.test(str)) {
+  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
@@ -4408,14 +4510,14 @@ async function exportCSV() {
   const data = await gatherReportData();
   if (!data) return;
 
-  const matrix = buildStyledMatrixSheet(data, null, 'All Sites', { forCsv: true });
-  const csvBody = matrix.aoa.map(row => row.map(csvEscape).join(',')).join('\r\n');
-  const csvWithBom = '\uFEFF' + csvBody;
+  const { aoa } = buildStyledMatrixSheet(data, null, 'All Sites', { forCsv: true });
+  const csvContent = '\uFEFF' + aoa.map(row => row.map(csvCell).join(',')).join('\r\n');
 
-  const blob = new Blob([csvWithBom], { type: 'text/csv;charset=utf-8;' });
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.download = `KS_Attendance_Report_${data.startDate}_to_${data.endDate}.csv`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `KS_Attendance_Timesheet_${data.startDate}_to_${data.endDate}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
