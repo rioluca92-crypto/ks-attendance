@@ -8,6 +8,16 @@ const MAX_EARLY_LATE_MINS = 60; // Strict maximum: 1 hour early or late clock-in
 const OFFLINE_QUEUE_KEY = 'ks_offline_punch_queue';
 const MAX_OFFLINE_QUEUE_ITEMS = 15;
 
+const STAFF_ROLE_LABELS = {
+  admin: 'Admin',
+  supervisor: 'Supervisor',
+  service_engineer: 'Service Engineer',
+  technician: 'Technician',
+  helper: 'Helper',
+  trainee: 'Trainee',
+  employee: 'Employee'
+};
+
 // Register PWA Service Worker
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js');
@@ -22,10 +32,31 @@ let gpsReadings = [];
 let pendingPunchType = null;
 let adminTodayLogsCache = [];
 let adminSitesCache = [];
+let adminStaffCache = [];
 
 let empMap = null;
 let empUserMarker = null;
 let empSiteCircle = null;
+
+// === ROLE HELPERS ===
+function normalizeRoleKey(roleVal) {
+  const raw = String(roleVal || 'employee').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (raw === 'serviceengineer') return 'service_engineer';
+  return STAFF_ROLE_LABELS[raw] ? raw : 'employee';
+}
+
+function getRoleLabel(roleVal) {
+  const key = normalizeRoleKey(roleVal);
+  return STAFF_ROLE_LABELS[key] || 'Employee';
+}
+
+function isSupervisorRole(roleVal) {
+  return normalizeRoleKey(roleVal) === 'supervisor';
+}
+
+function isAdminRole(roleVal) {
+  return normalizeRoleKey(roleVal) === 'admin';
+}
 
 // === IST TIMEZONE, 24H/12H CLOCK & DURATION HELPERS ===
 function getISTDateString(dateObj = new Date()) {
@@ -147,8 +178,8 @@ function computeAutoClockOutMs(workDateStr, loc) {
 function doesHolidayApplyToSite(holiday, siteId = null) {
   if (!holiday) return false;
   const holSiteId = holiday.location_id || null;
-  if (!holSiteId) return true; // Global holiday applies to all sites
-  if (!siteId) return true; // Aggregate/all-sites view includes site holidays
+  if (!holSiteId) return true;
+  if (!siteId) return true;
   return String(holSiteId) === String(siteId);
 }
 
@@ -160,13 +191,12 @@ function buildHolidayMapForSite(holidays = [], siteId = null) {
     if (!prev) {
       map.set(h.holiday_date, h.title);
     } else if (siteId && h.location_id && String(h.location_id) === String(siteId)) {
-      map.set(h.holiday_date, h.title); // Prefer site-specific title when matching site
+      map.set(h.holiday_date, h.title);
     }
   });
   return map;
 }
 
-// Validates Clock In within ±1 hour (or configured window capped at 60m) of shift_start
 function validateEarlyLateClockIn(workDateStr, nowMs, location) {
   if (!location?.shift_start) return { ok: true, label: 'Present' };
 
@@ -193,7 +223,6 @@ function validateEarlyLateClockIn(workDateStr, nowMs, location) {
   return { ok: true, label: 'Present' };
 }
 
-// Counts everyday OT (including Sunday & Holiday, with post-shift grace threshold)
 function computeDayOvertimeMinutes(log, isSundayOrHoliday) {
   const totalMins = Math.max(0, Math.round(log.total_minutes || 0));
   if (!log.clock_in || !log.clock_out) return 0;
@@ -422,8 +451,8 @@ async function syncOfflineQueue() {
   writeOfflineQueue(remaining);
   if (syncedCount > 0) {
     showPunchToast(`✅ Synced ${syncedCount} offline punch(es) to server.`);
-    if (currentUser?.role === 'employee') loadEmployeeDashboard();
-    if (currentUser?.role === 'admin') loadAdminDashboard();
+    if (isAdminRole(currentUser?.role)) loadAdminDashboard();
+    else if (!isSupervisorRole(currentUser?.role)) loadEmployeeDashboard();
   }
 }
 
@@ -594,10 +623,10 @@ async function initApp() {
     await syncOfflineQueue();
   }
 
-  if (currentUser.role === 'admin') {
+  if (isAdminRole(currentUser.role)) {
     document.getElementById('adminView').classList.remove('hidden');
     loadAdminDashboard();
-  } else if (currentUser.role === 'supervisor') {
+  } else if (isSupervisorRole(currentUser.role)) {
     document.getElementById('supView').classList.remove('hidden');
     loadSupervisorDashboard();
   } else {
@@ -1024,20 +1053,13 @@ async function exportMyAttendancePDF() {
 
   const report = await buildEmployeeRangeRows(startDate, endDate);
   const siteName = currentLocation?.name || 'Unassigned';
+  const roleName = getRoleLabel(currentUser.role);
 
   const statusBadgeStyle = kind => {
-    if (kind === 'present') {
-      return 'background:#dcfce7;color:#166534;border:1px solid #86efac;';
-    }
-    if (kind === 'half') {
-      return 'background:#fef9c3;color:#854d0e;border:1px solid #fde047;';
-    }
-    if (kind === 'leave') {
-      return 'background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;';
-    }
-    if (kind === 'holiday') {
-      return 'background:#ffedd5;color:#9a3412;border:1px solid #fdba74;';
-    }
+    if (kind === 'present') return 'background:#dcfce7;color:#166534;border:1px solid #86efac;';
+    if (kind === 'half') return 'background:#fef9c3;color:#854d0e;border:1px solid #fde047;';
+    if (kind === 'leave') return 'background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;';
+    if (kind === 'holiday') return 'background:#ffedd5;color:#9a3412;border:1px solid #fdba74;';
     return 'background:#e0e7ff;color:#3730a3;border:1px solid #a5b4fc;';
   };
 
@@ -1176,7 +1198,7 @@ async function exportMyAttendancePDF() {
   <div class="banner">
     <div>
       <h1>EMPLOYEE ATTENDANCE SHEET</h1>
-      <p>KS Electro Solutions • Site: <b>${siteName}</b></p>
+      <p>KS Electro Solutions • Role: <b>${roleName}</b> • Site: <b>${siteName}</b></p>
     </div>
     <div class="meta-box">
       <div><b>${currentUser.full_name}</b> (${currentUser.emp_code})</div>
@@ -1254,7 +1276,7 @@ async function exportMyAttendanceReport() {
   const report = await buildEmployeeRangeRows(startDate, endDate);
 
   const rows = [
-    [`MY ATTENDANCE SHEET — ${currentUser.full_name} (${currentUser.emp_code})`],
+    [`MY ATTENDANCE SHEET — ${currentUser.full_name} (${currentUser.emp_code}) • ${getRoleLabel(currentUser.role)}`],
     [`Site: ${currentLocation?.name || 'Unassigned'}  |  Period: ${startDate} to ${endDate}`],
     ['Date', 'Day / Type', 'Status', 'First In', 'Last Out', 'Worked', 'OT']
   ];
@@ -1416,6 +1438,11 @@ async function loadEmployeeDashboard() {
   const siteId = currentUser.assigned_location_id || null;
   document.getElementById('empName').innerText = `${currentUser.full_name} (${currentUser.emp_code})`;
   document.getElementById('empNameShort').innerText = `${currentUser.full_name} (${currentUser.emp_code})`;
+
+  const roleEl = document.getElementById('empRoleInfo');
+  if (roleEl) {
+    roleEl.innerText = `Role: ${getRoleLabel(currentUser.role)}`;
+  }
 
   if (currentLocation) {
     const autoOutStr = getAutoClockOutTime(currentLocation).slice(0, 5);
@@ -1731,43 +1758,62 @@ async function handlePunch(type) {
   }
 }
 
-// === SUPERVISOR DASHBOARD & MANUAL ATTENDANCE (SITE-SCOPED) ===
+// === SUPERVISOR DASHBOARD & MANUAL ATTENDANCE (OWN SITE ONLY) ===
 async function loadSupervisorDashboard() {
+  const ownSiteId = currentUser.assigned_location_id || null;
   document.getElementById('supName').innerText = `${currentUser.full_name} (${currentUser.emp_code})`;
   document.getElementById('supSiteInfo').innerText =
-    `Site: ${currentLocation?.name || 'All Assigned Sites'}`;
+    `Site: ${currentLocation?.name || (ownSiteId ? 'Assigned Site' : 'No Site Assigned')}`;
+
+  const empSelect = document.getElementById('supEmpSelect');
+  const logsContainer = document.getElementById('supLogsList');
+
+  if (!ownSiteId) {
+    if (empSelect) {
+      empSelect.innerHTML = '<option value="">No site assigned to supervisor</option>';
+    }
+    if (logsContainer) {
+      logsContainer.innerHTML =
+        '<p class="text-xs text-amber-400">No site assigned to your profile. Contact admin to assign a site.</p>';
+    }
+    return;
+  }
 
   const today = getISTDateString();
 
-  let staffQuery = db
-    .from('employees')
-    .select('id, emp_code, full_name, assigned_location_id, locations(name)')
-    .eq('role', 'employee')
-    .eq('is_active', true);
+  const [{ data: allSiteStaff }, { data: logs }] = await Promise.all([
+    db
+      .from('employees')
+      .select('id, emp_code, full_name, role, assigned_location_id, locations(name)')
+      .eq('is_active', true)
+      .eq('assigned_location_id', ownSiteId),
+    db
+      .from('attendance_logs')
+      .select('*, employees!inner(full_name, emp_code, assigned_location_id), locations(name)')
+      .eq('work_date', today)
+      .eq('location_id', ownSiteId)
+  ]);
 
-  if (currentUser.assigned_location_id) {
-    staffQuery = staffQuery.eq('assigned_location_id', currentUser.assigned_location_id);
-  }
+  const staff = (allSiteStaff || []).filter(
+    e => !isSupervisorRole(e.role) && !isAdminRole(e.role)
+  );
 
-  let logsQuery = db
-    .from('attendance_logs')
-    .select('*, employees(full_name, emp_code), locations(name)')
-    .eq('work_date', today);
+  const ownSiteLogs = (logs || []).filter(
+    l =>
+      String(l.location_id) === String(ownSiteId) &&
+      (!l.employees?.assigned_location_id || String(l.employees.assigned_location_id) === String(ownSiteId))
+  );
 
-  if (currentUser.assigned_location_id) {
-    logsQuery = logsQuery.eq('location_id', currentUser.assigned_location_id);
-  }
-
-  const [{ data: staff }, { data: logs }] = await Promise.all([staffQuery, logsQuery]);
-
-  const empSelect = document.getElementById('supEmpSelect');
   empSelect.innerHTML =
-    (staff || [])
-      .map(e => `<option value="${e.id}" data-loc="${e.assigned_location_id || ''}">${e.full_name} (${e.emp_code})</option>`)
+    staff
+      .map(
+        e =>
+          `<option value="${e.id}" data-loc="${e.assigned_location_id}">${e.full_name} (${e.emp_code})</option>`
+      )
       .join('') || '<option value="">No employees assigned to this site</option>';
 
-  document.getElementById('supLogsList').innerHTML =
-    (logs || [])
+  logsContainer.innerHTML =
+    ownSiteLogs
       .map(
         l => `
       <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between items-center gap-2">
@@ -1782,7 +1828,7 @@ async function loadSupervisorDashboard() {
       </div>
     `
       )
-      .join('') || '<p class="text-xs text-slate-400">No punches recorded today for this site.</p>';
+      .join('') || '<p class="text-xs text-slate-400">No punches recorded today for your site.</p>';
 }
 
 async function submitManualAttendance() {
@@ -1922,10 +1968,61 @@ function closeSelfieModal() {
   document.getElementById('selfieModalImg').src = '';
 }
 
-// === ADMIN DASHBOARD, ADD/EDIT/REMOVE ENTRIES, SITE HOLIDAYS & FORCE CLOCK-OUT ===
+// === ADMIN DASHBOARD, STAFF ROLES, SITE COORDINATES, HOLIDAYS & EXPORTS ===
 function switchTab(tabId) {
   document.querySelectorAll('.admin-tab').forEach(el => el.classList.add('hidden'));
   document.getElementById(tabId).classList.remove('hidden');
+}
+
+function renderStaffList() {
+  const container = document.getElementById('staffList');
+  if (!container) return;
+
+  const roleFilter = document.getElementById('staffRoleFilter')?.value || 'ALL';
+  const filtered = adminStaffCache.filter(e => {
+    const roleKey = normalizeRoleKey(e.role);
+    if (roleFilter === 'ALL') return true;
+    return roleKey === roleFilter;
+  });
+
+  container.innerHTML =
+    filtered
+      .map(e => {
+        const roleKey = normalizeRoleKey(e.role);
+        const roleText = getRoleLabel(roleKey);
+        const roleBadge =
+          roleKey === 'supervisor'
+            ? `<span class="px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 text-[10px] font-bold">${roleText}</span>`
+            : roleKey === 'service_engineer'
+            ? `<span class="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 text-[10px] font-semibold">${roleText}</span>`
+            : roleKey === 'technician'
+            ? `<span class="px-2 py-0.5 rounded bg-teal-500/20 text-teal-300 border border-teal-500/30 text-[10px] font-semibold">${roleText}</span>`
+            : roleKey === 'trainee'
+            ? `<span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">${roleText}</span>`
+            : `<span class="px-2 py-0.5 rounded bg-slate-700 text-slate-300 text-[10px] font-semibold">${roleText}</span>`;
+
+        return `
+      <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between items-center gap-2">
+        <div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <b>${e.full_name}</b>
+            <span class="text-slate-400">(${e.emp_code})</span>
+            ${roleBadge}
+          </div>
+          <p class="text-slate-400 mt-0.5">PIN: <span class="text-slate-200">${e.pin_code}</span> • <span class="text-blue-400">${e.locations?.name || 'All / Unassigned Site'}</span></p>
+        </div>
+        <div class="flex gap-1.5 shrink-0">
+          <button onclick="editEmployee('${e.id}')" class="bg-blue-600/20 text-blue-400 border border-blue-500/40 px-2.5 py-1 rounded-lg font-medium">
+            Edit
+          </button>
+          <button onclick="deleteEmployee('${e.id}')" class="bg-red-600/20 text-red-400 border border-red-500/40 px-2.5 py-1 rounded-lg font-medium">
+            Delete
+          </button>
+        </div>
+      </div>
+    `;
+      })
+      .join('') || '<p class="text-xs text-slate-400">No staff members match this filter.</p>';
 }
 
 function renderAdminLogs(logs) {
@@ -2166,7 +2263,7 @@ async function loadAdminDashboard() {
   if (endInput && !endInput.value) endInput.value = today;
 
   const [{ data: staff }, { data: logs }, { data: sites }, { data: holidays }] = await Promise.all([
-    db.from('employees').select('*, locations(name)').eq('role', 'employee'),
+    db.from('employees').select('*, locations(name)').order('emp_code', { ascending: true }),
     db
       .from('attendance_logs')
       .select('*, employees(full_name, emp_code), locations(name, shift_end, auto_clock_out, auto_clock_out_next_day, ot_grace_minutes, half_day_minutes)')
@@ -2176,11 +2273,15 @@ async function loadAdminDashboard() {
   ]);
 
   adminSitesCache = sites || [];
+  adminStaffCache = staff || [];
   const siteNameById = new Map(adminSitesCache.map(s => [s.id, s.name]));
 
+  const employeeOnlyList = adminStaffCache.filter(
+    e => !isSupervisorRole(e.role) && !isAdminRole(e.role)
+  );
   const isHolidayToday = (holidays || []).some(h => h.holiday_date === today && !h.location_id);
   const isSundayToday = isSundayDateStr(today);
-  const totalStaff = staff?.length || 0;
+  const totalStaff = employeeOnlyList.length;
   const presentCount = logs?.length || 0;
   const absentCount = isHolidayToday || isSundayToday ? 0 : Math.max(0, totalStaff - presentCount);
 
@@ -2201,7 +2302,7 @@ async function loadAdminDashboard() {
   const addEmpEl = document.getElementById('addLogEmpSelect');
   if (addEmpEl) {
     const prevEmp = addEmpEl.value;
-    addEmpEl.innerHTML = (staff || [])
+    addEmpEl.innerHTML = employeeOnlyList
       .map(e => `<option value="${e.id}">${e.full_name} (${e.emp_code})</option>`)
       .join('');
     if (prevEmp) addEmpEl.value = prevEmp;
@@ -2235,11 +2336,16 @@ async function loadAdminDashboard() {
     .map(s => {
       const autoOut24 = getAutoClockOutTime(s).slice(0, 5);
       const nextDayLabel = s.auto_clock_out_next_day ? ' (+1d)' : '';
+      const coordsText =
+        s.latitude != null && s.longitude != null
+          ? `${Number(s.latitude).toFixed(5)}, ${Number(s.longitude).toFixed(5)} • ${s.radius_meters || 150}m`
+          : 'No GPS set';
       return `
     <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between items-center gap-2">
       <div>
         <p class="font-bold">${s.name}</p>
-        <p class="text-slate-400">
+        <p class="text-sky-300 text-[11px] mt-0.5">GPS: ${coordsText}</p>
+        <p class="text-slate-400 mt-0.5">
           Shift: ${formatShiftTime12(s.shift_start)}–${formatShiftTime12(s.shift_end)} (Grace ${getOtGraceMinutes(s)}m • Half ${getHalfDayMinutes(s)}m) • Auto-Out: ${formatShiftTime12(autoOut24)}${nextDayLabel} (${autoOut24} 24h) • ±${getFlexWindowMinutes(s)}m In
         </p>
       </div>
@@ -2263,26 +2369,7 @@ async function loadAdminDashboard() {
     )
     .join('');
 
-  document.getElementById('staffList').innerHTML = (staff || [])
-    .map(
-      e => `
-    <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between items-center gap-2">
-      <div>
-        <p><b>${e.full_name}</b> (${e.emp_code}) • PIN: ${e.pin_code}</p>
-        <p class="text-blue-400">${e.locations?.name || 'Unassigned'}</p>
-      </div>
-      <div class="flex gap-1.5 shrink-0">
-        <button onclick="editEmployee('${e.id}')" class="bg-blue-600/20 text-blue-400 border border-blue-500/40 px-2.5 py-1 rounded-lg font-medium">
-          Edit
-        </button>
-        <button onclick="deleteEmployee('${e.id}')" class="bg-red-600/20 text-red-400 border border-red-500/40 px-2.5 py-1 rounded-lg font-medium">
-          Delete
-        </button>
-      </div>
-    </div>
-  `
-    )
-    .join('');
+  renderStaffList();
 
   document.getElementById('holidayList').innerHTML = (holidays || [])
     .map(h => {
@@ -2421,13 +2508,30 @@ async function addLocation() {
 }
 
 async function addEmployee() {
-  await db.from('employees').insert({
-    emp_code: document.getElementById('newEmpCode').value.trim().toUpperCase(),
-    pin_code: document.getElementById('newEmpPin').value.trim(),
-    full_name: document.getElementById('newEmpName').value.trim(),
-    assigned_location_id: document.getElementById('newEmpSite').value,
-    role: 'employee'
+  const empCode = document.getElementById('newEmpCode').value.trim().toUpperCase();
+  const pinCode = document.getElementById('newEmpPin').value.trim();
+  const fullName = document.getElementById('newEmpName').value.trim();
+  const role = normalizeRoleKey(document.getElementById('newEmpRole')?.value || 'employee');
+  const assignedLocationId = document.getElementById('newEmpSite').value || null;
+
+  if (!fullName || !empCode || !pinCode) {
+    return alert('Please enter Full Name, ID, and PIN Code.');
+  }
+
+  const { error } = await db.from('employees').insert({
+    emp_code: empCode,
+    pin_code: pinCode,
+    full_name: fullName,
+    role,
+    assigned_location_id: assignedLocationId,
+    is_active: true
   });
+
+  if (error) return alert('Error saving staff member: ' + error.message);
+
+  document.getElementById('newEmpName').value = '';
+  document.getElementById('newEmpCode').value = '';
+  document.getElementById('newEmpPin').value = '';
   loadAdminDashboard();
 }
 
@@ -2456,60 +2560,121 @@ async function editLocation(id) {
   const { data: site, error: fetchErr } = await db.from('locations').select('*').eq('id', id).single();
   if (fetchErr || !site) return alert('Could not load location.');
 
-  const name = prompt('Site Name:', site.name);
-  if (name === null) return;
+  document.getElementById('editSiteId').value = site.id;
+  document.getElementById('editSiteName').value = site.name || '';
+  document.getElementById('editSiteLat').value = site.latitude ?? '';
+  document.getElementById('editSiteLng').value = site.longitude ?? '';
+  document.getElementById('editSiteRadius').value = site.radius_meters ?? 150;
+  document.getElementById('editSiteFlex').value = getFlexWindowMinutes(site);
+  document.getElementById('editSiteStart').value = (site.shift_start || '09:00').slice(0, 5);
+  document.getElementById('editSiteEnd').value = (site.shift_end || '17:00').slice(0, 5);
+  document.getElementById('editSiteAutoOut').value = getAutoClockOutTime(site).slice(0, 5);
+  document.getElementById('editSiteNextDay').checked = Boolean(site.auto_clock_out_next_day);
+  document.getElementById('editSiteGrace').value = getOtGraceMinutes(site);
+  document.getElementById('editSiteHalfDay').value = getHalfDayMinutes(site);
 
-  const radius = prompt('Geofence Radius (meters):', site.radius_meters);
-  if (radius === null) return;
+  const gpsStatus = document.getElementById('editSiteGpsStatus');
+  if (gpsStatus) {
+    gpsStatus.className = 'text-[10px] text-slate-400';
+    gpsStatus.innerText =
+      site.latitude != null && site.longitude != null
+        ? `Current: ${Number(site.latitude).toFixed(6)}, ${Number(site.longitude).toFixed(6)}`
+        : 'No coordinates set yet';
+  }
 
-  const shiftStart = prompt('Shift Start Time (24h HH:MM, e.g. 09:00):', (site.shift_start || '09:00').slice(0, 5));
-  if (shiftStart === null) return;
-  if (!isValid24HourHHMM(shiftStart)) return alert('Shift Start must be valid 24h HH:MM (00:00 - 23:59).');
+  document.getElementById('editSiteModal').classList.remove('hidden');
+}
 
-  const shiftEnd = prompt('Shift End Time — OT starts after this (24h HH:MM, e.g. 17:00):', (site.shift_end || '17:00').slice(0, 5));
-  if (shiftEnd === null) return;
-  if (!isValid24HourHHMM(shiftEnd)) return alert('Shift End must be valid 24h HH:MM (00:00 - 23:59).');
+function closeEditSiteModal() {
+  document.getElementById('editSiteModal')?.classList.add('hidden');
+}
 
-  const autoClockOut = prompt(
-    'Automatic Clock-Out Time — Any 24h time (HH:MM, 00:00 to 23:59):',
-    getAutoClockOutTime(site).slice(0, 5)
+function fillEditSiteCoordsFromGPS() {
+  const gpsStatus = document.getElementById('editSiteGpsStatus');
+  if (!navigator.geolocation) {
+    if (gpsStatus) {
+      gpsStatus.className = 'text-[10px] text-red-400';
+      gpsStatus.innerText = 'Geolocation is not supported on this device.';
+    }
+    return;
+  }
+
+  if (gpsStatus) {
+    gpsStatus.className = 'text-[10px] text-blue-300';
+    gpsStatus.innerText = 'Fetching current GPS coordinates...';
+  }
+
+  navigator.geolocation.getCurrentPosition(
+    pos => {
+      const lat = pos.coords.latitude.toFixed(6);
+      const lng = pos.coords.longitude.toFixed(6);
+      document.getElementById('editSiteLat').value = lat;
+      document.getElementById('editSiteLng').value = lng;
+      if (gpsStatus) {
+        gpsStatus.className = 'text-[10px] text-emerald-400';
+        gpsStatus.innerText = `✓ Captured ${lat}, ${lng} (±${Math.round(pos.coords.accuracy)}m)`;
+      }
+    },
+    err => {
+      if (gpsStatus) {
+        gpsStatus.className = 'text-[10px] text-red-400';
+        gpsStatus.innerText = `GPS error: ${err.message || 'Unable to fetch coordinates'}`;
+      }
+    },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
   );
-  if (autoClockOut === null) return;
-  if (!isValid24HourHHMM(autoClockOut)) return alert('Auto Clock-Out must be valid 24h HH:MM (00:00 - 23:59).');
+}
 
-  const nextDayAns = prompt(
-    'Is Auto Clock-Out on the NEXT calendar day? (yes/no):',
-    site.auto_clock_out_next_day ? 'yes' : 'no'
+async function saveEditedLocation() {
+  const id = document.getElementById('editSiteId').value;
+  const name = document.getElementById('editSiteName').value.trim();
+  const latVal = parseFloat(document.getElementById('editSiteLat').value);
+  const lngVal = parseFloat(document.getElementById('editSiteLng').value);
+  const radiusVal = parseInt(document.getElementById('editSiteRadius').value, 10);
+  const shiftStart = document.getElementById('editSiteStart').value;
+  const shiftEnd = document.getElementById('editSiteEnd').value;
+  const autoClockOut = document.getElementById('editSiteAutoOut').value;
+  const nextDayBool = Boolean(document.getElementById('editSiteNextDay').checked);
+  const clampedGrace = Math.max(
+    0,
+    Math.min(120, parseInt(document.getElementById('editSiteGrace').value || '30', 10) || 30)
   );
-  if (nextDayAns === null) return;
-  const nextDayBool = ['yes', 'y', 'true', '1'].includes(nextDayAns.trim().toLowerCase());
-
-  const graceInput = prompt('OT Grace Minutes after Shift End (default 30, 0–120):', String(getOtGraceMinutes(site)));
-  if (graceInput === null) return;
-  const clampedGrace = Math.max(0, Math.min(120, parseInt(graceInput, 10) || 30));
-
-  const halfDayInput = prompt('Half-Day Threshold in minutes (default 240 = 4h, 30–720):', String(getHalfDayMinutes(site)));
-  if (halfDayInput === null) return;
-  const clampedHalfDay = Math.max(30, Math.min(720, parseInt(halfDayInput, 10) || 240));
-
-  const flexInput = prompt(
-    'Early/Late Clock-In Window in minutes (Max 60 = 1 hour):',
-    String(getFlexWindowMinutes(site))
+  const clampedHalfDay = Math.max(
+    30,
+    Math.min(720, parseInt(document.getElementById('editSiteHalfDay').value || '240', 10) || 240)
   );
-  if (flexInput === null) return;
   const clampedFlex = Math.max(
     1,
-    Math.min(MAX_EARLY_LATE_MINS, parseInt(flexInput, 10) || MAX_EARLY_LATE_MINS)
+    Math.min(
+      MAX_EARLY_LATE_MINS,
+      parseInt(document.getElementById('editSiteFlex').value || '60', 10) || MAX_EARLY_LATE_MINS
+    )
   );
+
+  if (!name) return alert('Site Name is required.');
+  if (Number.isNaN(latVal) || latVal < -90 || latVal > 90) {
+    return alert('Enter a valid Latitude between -90 and 90.');
+  }
+  if (Number.isNaN(lngVal) || lngVal < -180 || lngVal > 180) {
+    return alert('Enter a valid Longitude between -180 and 180.');
+  }
+  if (Number.isNaN(radiusVal) || radiusVal < 10) {
+    return alert('Geofence radius must be at least 10 meters.');
+  }
+  if (!isValid24HourHHMM(shiftStart) || !isValid24HourHHMM(shiftEnd) || !isValid24HourHHMM(autoClockOut)) {
+    return alert('Shift Start, Shift End, and Auto Clock-Out must be valid 24h times (HH:MM).');
+  }
 
   const { error } = await db
     .from('locations')
     .update({
-      name: name.trim() || site.name,
-      radius_meters: parseInt(radius, 10) || site.radius_meters,
-      shift_start: shiftStart.trim(),
-      shift_end: shiftEnd.trim(),
-      auto_clock_out: autoClockOut.trim(),
+      name,
+      latitude: latVal,
+      longitude: lngVal,
+      radius_meters: radiusVal,
+      shift_start: shiftStart,
+      shift_end: shiftEnd,
+      auto_clock_out: autoClockOut,
       auto_clock_out_next_day: nextDayBool,
       ot_grace_minutes: clampedGrace,
       half_day_minutes: clampedHalfDay,
@@ -2518,6 +2683,8 @@ async function editLocation(id) {
     .eq('id', id);
 
   if (error) return alert('Error updating location: ' + error.message);
+
+  closeEditSiteModal();
   loadAdminDashboard();
 }
 
@@ -2530,22 +2697,57 @@ async function deleteLocation(id) {
 
 async function editEmployee(id) {
   const { data: emp, error: fetchErr } = await db.from('employees').select('*').eq('id', id).single();
-  if (fetchErr || !emp) return alert('Could not load employee.');
+  if (fetchErr || !emp) return alert('Could not load staff member.');
 
-  const fullName = prompt('Employee Full Name:', emp.full_name);
+  const fullName = prompt('Full Name:', emp.full_name);
   if (fullName === null) return;
+
   const pinCode = prompt('PIN Code:', emp.pin_code);
   if (pinCode === null) return;
+
+  const roleInput = prompt(
+    'Role (supervisor, service_engineer, technician, helper, trainee, employee):',
+    normalizeRoleKey(emp.role)
+  );
+  if (roleInput === null) return;
+  const nextRole = normalizeRoleKey(roleInput);
+
+  const currentSiteName = emp.assigned_location_id
+    ? adminSitesCache.find(s => s.id === emp.assigned_location_id)?.name || emp.assigned_location_id
+    : 'NONE';
+  const siteOptionsText = adminSitesCache.length
+    ? adminSitesCache.map(s => s.name).join(', ')
+    : 'No sites configured';
+
+  const siteInput = prompt(
+    `Assigned Site — type NONE to unassign, or exact Site Name:\n${siteOptionsText}`,
+    currentSiteName
+  );
+  if (siteInput === null) return;
+
+  let nextLocationId = null;
+  const trimmedSite = siteInput.trim();
+  if (trimmedSite && trimmedSite.toUpperCase() !== 'NONE') {
+    const matchedSite = adminSitesCache.find(
+      s => s.name.toLowerCase() === trimmedSite.toLowerCase() || String(s.id) === trimmedSite
+    );
+    if (!matchedSite) {
+      return alert(`Site "${trimmedSite}" not found. Type NONE or an exact site name.`);
+    }
+    nextLocationId = matchedSite.id;
+  }
 
   const { error } = await db
     .from('employees')
     .update({
       full_name: fullName.trim() || emp.full_name,
-      pin_code: pinCode.trim() || emp.pin_code
+      pin_code: pinCode.trim() || emp.pin_code,
+      role: nextRole,
+      assigned_location_id: nextLocationId
     })
     .eq('id', id);
 
-  if (error) return alert('Error updating employee: ' + error.message);
+  if (error) return alert('Error updating staff member: ' + error.message);
   loadAdminDashboard();
 }
 
@@ -2565,7 +2767,6 @@ async function editHoliday(id) {
   const holidayDate = prompt('Holiday Date (YYYY-MM-DD):', hol.holiday_date);
   if (holidayDate === null) return;
 
-  const siteListText = adminSitesCache.map(s => `${s.name} (${s.id})`).join('\n');
   const currentSiteLabel = hol.location_id
     ? adminSitesCache.find(s => s.id === hol.location_id)?.name || hol.location_id
     : 'ALL';
@@ -2674,8 +2875,7 @@ async function gatherReportData() {
   const [{ data: staff }, { data: logs }, { data: holidays }, { data: sites }] = await Promise.all([
     db
       .from('employees')
-      .select('id, emp_code, full_name, assigned_location_id, locations(name, shift_end, auto_clock_out, auto_clock_out_next_day, ot_grace_minutes, half_day_minutes)')
-      .eq('role', 'employee')
+      .select('id, emp_code, full_name, role, assigned_location_id, locations(name, shift_end, auto_clock_out, auto_clock_out_next_day, ot_grace_minutes, half_day_minutes)')
       .eq('is_active', true)
       .order('emp_code', { ascending: true }),
     db
@@ -2701,6 +2901,7 @@ async function gatherReportData() {
   const allDates = enumerateDateRange(startDate, endDate);
   const holidayMap = buildHolidayMapForSite(holidays || [], null);
   const sundayDates = allDates.filter(d => isSundayDateStr(d));
+  const fieldStaff = (staff || []).filter(e => !isSupervisorRole(e.role) && !isAdminRole(e.role));
 
   return {
     startDate,
@@ -2710,7 +2911,7 @@ async function gatherReportData() {
     sundayCount: sundayDates.length,
     holidayCount: (holidays || []).length,
     holidayMap,
-    staff: staff || [],
+    staff: fieldStaff,
     logs: logs || [],
     holidays: holidays || [],
     sites: sites || []
@@ -3205,6 +3406,7 @@ function buildEmployeePayrollSummarySheet(data) {
   const headers = [
     'Emp Code',
     'Employee Name',
+    'Role',
     'Assigned Site',
     'Full Days',
     'Half Days',
@@ -3384,6 +3586,7 @@ function buildEmployeePayrollSummarySheet(data) {
     rows.push([
       emp.emp_code,
       emp.full_name,
+      getRoleLabel(emp.role),
       emp.locations?.name || 'Unassigned',
       fullDays,
       halfDays,
@@ -3404,14 +3607,15 @@ function buildEmployeePayrollSummarySheet(data) {
   rows.push([
     'TOTAL',
     `${data.staff.length} Staff`,
+    '',
     'All Sites',
-    { f: `SUM(D${excelStartRow}:D${excelEndRow})`, v: sumFull },
-    { f: `SUM(E${excelStartRow}:E${excelEndRow})`, v: sumHalf },
-    { f: `SUM(F${excelStartRow}:F${excelEndRow})`, v: sumPresent },
-    { f: `SUM(G${excelStartRow}:G${excelEndRow})`, v: sumLeave },
-    { f: `SUM(H${excelStartRow}:H${excelEndRow})`, v: sumSundays },
-    { f: `SUM(I${excelStartRow}:I${excelEndRow})`, v: sumHolidays },
-    { f: `SUM(J${excelStartRow}:J${excelEndRow})`, v: minutesToExcelDayFraction(sumOtMins), z: otNumFmt },
+    { f: `SUM(E${excelStartRow}:E${excelEndRow})`, v: sumFull },
+    { f: `SUM(F${excelStartRow}:F${excelEndRow})`, v: sumHalf },
+    { f: `SUM(G${excelStartRow}:G${excelEndRow})`, v: sumPresent },
+    { f: `SUM(H${excelStartRow}:H${excelEndRow})`, v: sumLeave },
+    { f: `SUM(I${excelStartRow}:I${excelEndRow})`, v: sumSundays },
+    { f: `SUM(J${excelStartRow}:J${excelEndRow})`, v: sumHolidays },
+    { f: `SUM(K${excelStartRow}:K${excelEndRow})`, v: minutesToExcelDayFraction(sumOtMins), z: otNumFmt },
     formatDurationHHMM(sumWorkedMins)
   ]);
 
@@ -3433,6 +3637,7 @@ function buildEmployeePayrollSummarySheet(data) {
   ws['!cols'] = [
     { wch: 12 },
     { wch: 24 },
+    { wch: 18 },
     { wch: 20 },
     { wch: 11 },
     { wch: 11 },
@@ -3459,10 +3664,10 @@ function buildEmployeePayrollSummarySheet(data) {
       const addr = XLSX.utils.encode_cell({ r, c });
       if (!ws[addr]) continue;
       if (c === 0) ws[addr].s = styles.textBoldLeft(even);
-      else if (c === 1 || c === 2) ws[addr].s = styles.textLeft(even);
-      else if (c === 5 || c === 10) ws[addr].s = styles.presentBold(even);
-      else if (c === 6) ws[addr].s = styles.leaveBold(even);
-      else if (c === 9) {
+      else if (c === 1 || c === 2 || c === 3) ws[addr].s = styles.textLeft(even);
+      else if (c === 6 || c === 11) ws[addr].s = styles.presentBold(even);
+      else if (c === 7) ws[addr].s = styles.leaveBold(even);
+      else if (c === 10) {
         ws[addr].t = 'n';
         ws[addr].z = otNumFmt;
         ws[addr].s = styles.otHighlight(even);
@@ -3473,10 +3678,10 @@ function buildEmployeePayrollSummarySheet(data) {
   for (let c = 0; c <= lastCol; c++) {
     const addr = XLSX.utils.encode_cell({ r: totalRowIdx, c });
     if (!ws[addr]) continue;
-    if (c <= 2) ws[addr].s = styles.totalRowLabel;
-    else if (c === 5 || c === 10) ws[addr].s = styles.totalRowPresent;
-    else if (c === 6) ws[addr].s = styles.totalRowLeave;
-    else if (c === 9) {
+    if (c <= 3) ws[addr].s = styles.totalRowLabel;
+    else if (c === 6 || c === 11) ws[addr].s = styles.totalRowPresent;
+    else if (c === 7) ws[addr].s = styles.totalRowLeave;
+    else if (c === 10) {
       ws[addr].t = 'n';
       ws[addr].z = otNumFmt;
       ws[addr].s = styles.totalRowOT;

@@ -195,12 +195,13 @@
         <div id="empHistoryList" class="space-y-1.5 text-xs"></div>
       </div>
 
-      <!-- Slide-Up Drawer: Summary & Change PIN -->
+      <!-- Slide-Up Drawer: Summary, Assigned Role & Change PIN -->
       <div id="drawerDetails" class="hidden absolute inset-x-0 bottom-14 z-20 bg-slate-900 border-t border-slate-700 rounded-t-3xl p-4 shadow-2xl space-y-3 max-h-[75vh] overflow-y-auto">
         <div class="flex justify-between items-center">
           <div>
             <h3 id="empName" class="text-sm font-bold text-white">Employee</h3>
-            <p id="empSiteInfo" class="text-xs text-slate-400">Site: Loading...</p>
+            <p id="empRoleInfo" class="text-xs text-sky-400 font-medium mt-0.5">Role: Employee</p>
+            <p id="empSiteInfo" class="text-xs text-slate-400 mt-0.5">Site: Loading...</p>
           </div>
           <button type="button" onclick="closeEmpDrawers()" class="text-xs text-slate-400 font-semibold px-2 py-1">Close ✕</button>
         </div>
@@ -442,7 +443,7 @@
         <div id="logsList" class="space-y-2"></div>
       </div>
 
-      <!-- TAB 2: LOCATIONS, SHIFTS & AUTO CLOCK-OUT -->
+      <!-- TAB 2: LOCATIONS, COORDINATES, SHIFTS & AUTO CLOCK-OUT -->
       <div id="tabSites" class="admin-tab hidden space-y-4">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
           <h3 class="text-sm font-bold text-white">Add Work Location, Shift &amp; Auto Clock-Out</h3>
@@ -514,19 +515,42 @@
         <div id="sitesList" class="space-y-2"></div>
       </div>
 
-      <!-- TAB 3: EMPLOYEES -->
+      <!-- TAB 3: EMPLOYEES & ROLES -->
       <div id="tabStaff" class="admin-tab hidden space-y-4">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
-          <h3 class="text-sm font-bold text-white">Add Employee</h3>
+          <h3 class="text-sm font-bold text-white">Add Staff Member</h3>
           <input id="newEmpName" type="text" placeholder="Full Name" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs" />
           <div class="grid grid-cols-2 gap-2">
-            <input id="newEmpCode" type="text" placeholder="Employee ID (e.g. EMP02)" class="bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs uppercase" />
+            <input id="newEmpCode" type="text" placeholder="ID (e.g. EMP02 / SUP01)" class="bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs uppercase" />
             <input id="newEmpPin" type="text" inputmode="numeric" maxlength="6" placeholder="4-6 Digit PIN" class="bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs" />
           </div>
-          <select id="newEmpSite" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs"></select>
+          <div class="grid grid-cols-2 gap-2">
+            <select id="newEmpRole" class="bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs text-slate-200">
+              <option value="employee" selected>Employee (Default)</option>
+              <option value="supervisor">Supervisor</option>
+              <option value="service_engineer">Service Engineer</option>
+              <option value="technician">Technician</option>
+              <option value="helper">Helper</option>
+              <option value="trainee">Trainee</option>
+            </select>
+            <select id="newEmpSite" class="bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs text-slate-200"></select>
+          </div>
           <button onclick="addEmployee()" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-2.5 rounded-xl text-xs">
-            Save Employee
+            Save Staff Member
           </button>
+        </div>
+
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Staff Directory</h3>
+          <select id="staffRoleFilter" onchange="renderStaffList()" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-slate-200">
+            <option value="ALL">All Roles</option>
+            <option value="supervisor">Supervisor</option>
+            <option value="service_engineer">Service Engineer</option>
+            <option value="technician">Technician</option>
+            <option value="helper">Helper</option>
+            <option value="trainee">Trainee</option>
+            <option value="employee">Employee</option>
+          </select>
         </div>
 
         <div id="staffList" class="space-y-2"></div>
@@ -568,6 +592,98 @@
       <div class="w-full aspect-square bg-slate-950 rounded-xl overflow-hidden border border-slate-800 flex items-center justify-center">
         <img id="selfieModalImg" src="" alt="Attendance Selfie" class="w-full h-full object-contain" />
       </div>
+    </div>
+  </div>
+
+  <!-- EDIT LOCATION & COORDINATES MODAL (ADMIN) -->
+  <div id="editSiteModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl p-4 space-y-3 max-h-[90vh] overflow-y-auto">
+      <div class="flex justify-between items-center border-b border-slate-800 pb-2">
+        <div>
+          <h3 class="text-sm font-bold text-white">Edit Location &amp; Coordinates</h3>
+          <p class="text-[11px] text-slate-400">Update GPS coordinates, radius, shift &amp; auto clock-out</p>
+        </div>
+        <button type="button" onclick="closeEditSiteModal()" class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 px-2.5 py-1 rounded-lg font-semibold">
+          Close ✕
+        </button>
+      </div>
+
+      <input id="editSiteId" type="hidden" />
+
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1">Site Name</label>
+        <input id="editSiteName" type="text" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+      </div>
+
+      <div class="bg-slate-800/70 border border-slate-700/80 rounded-xl p-2.5 space-y-2">
+        <div class="flex justify-between items-center">
+          <span class="text-[11px] font-bold text-blue-300">Site GPS Coordinates</span>
+          <button type="button" onclick="fillEditSiteCoordsFromGPS()" class="text-[11px] bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 px-2.5 py-1 rounded-lg font-semibold">
+            📍 Use Current GPS
+          </button>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block text-[10px] text-slate-400 mb-1">Latitude</label>
+            <input id="editSiteLat" type="number" step="any" placeholder="e.g. 26.482500" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+          </div>
+          <div>
+            <label class="block text-[10px] text-slate-400 mb-1">Longitude</label>
+            <input id="editSiteLng" type="number" step="any" placeholder="e.g. 90.561200" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+          </div>
+        </div>
+        <p id="editSiteGpsStatus" class="text-[10px] text-slate-400"></p>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Geofence Radius (m)</label>
+          <input id="editSiteRadius" type="number" min="10" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Early/Late In (mins)</label>
+          <input id="editSiteFlex" type="number" min="1" max="60" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Shift Start (24h)</label>
+          <input id="editSiteStart" type="time" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Shift End (24h)</label>
+          <input id="editSiteEnd" type="time" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Auto Clock-Out (24h)</label>
+          <input id="editSiteAutoOut" type="time" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+        <div class="flex items-end pb-2">
+          <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input id="editSiteNextDay" type="checkbox" class="rounded bg-slate-800 border-slate-600" />
+            <span>Next Day Auto-Out</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">OT Grace (mins)</label>
+          <input id="editSiteGrace" type="number" min="0" max="120" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Half-Day Min (mins)</label>
+          <input id="editSiteHalfDay" type="number" min="30" max="720" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+      </div>
+
+      <button type="button" onclick="saveEditedLocation()" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-2.5 rounded-xl text-xs">
+        Save Location &amp; Coordinates
+      </button>
     </div>
   </div>
 
