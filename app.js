@@ -29,7 +29,6 @@ let pendingPunchType = null;
 let cameraStream = null;
 let capturedSelfieDataUrl = null;
 
-// --- Date / Time (IST) ---
 function startISTClock() {
   const tick = () => {
     const el = document.getElementById('uiHeaderClock');
@@ -77,8 +76,7 @@ function getISTNowHHMM() {
 function parseHHMMToMinutes(hhmm) {
   if (!hhmm || !hhmm.includes(':')) return null;
   const [h, m] = hhmm.split(':').map(Number);
-  if (Number.isNaN(h) || Number.isNaN(m)) return null;
-  return h * 60 + m;
+  return Number.isNaN(h) || Number.isNaN(m) ? null : h * 60 + m;
 }
 
 function formatMinutesToHHMM(totalMin) {
@@ -88,7 +86,6 @@ function formatMinutesToHHMM(totalMin) {
   return `${h}h:${m}m`;
 }
 
-// --- Roles & Diagnostics ---
 function isAdminRole(role) {
   return String(role || '').trim().toLowerCase() === 'admin';
 }
@@ -137,7 +134,6 @@ function togglePinVisibility() {
   }
 }
 
-// --- Offline Queue ---
 function getOfflineQueue() {
   try {
     return JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
@@ -173,10 +169,6 @@ async function syncOfflineQueue() {
     if (error) pending.push(item);
   }
   saveOfflineQueue(pending);
-  if (currentUser) {
-    if (isSupervisorRole(currentUser.role)) await loadSupervisorDashboard();
-    else if (!isAdminRole(currentUser.role)) await loadEmployeeDashboard();
-  }
 }
 
 async function runAutoClockOutCheck() {
@@ -206,7 +198,27 @@ async function runAutoClockOutCheck() {
   }
 }
 
-// --- Auth & App Boot ---
+async function findEmployeeByCode(code) {
+  const candidates = ['emp_code', 'code', 'staff_code'];
+  for (const col of candidates) {
+    const { data, error } = await db
+      .from('employees')
+      .select('*')
+      .ilike(col, code)
+      .maybeSingle();
+    if (!error && data) return { data, error: null };
+    if (error && !String(error.message || '').toLowerCase().includes('column')) {
+      return { data: null, error };
+    }
+  }
+  const { data: allRows, error: listErr } = await db.from('employees').select('*');
+  if (listErr) return { data: null, error: listErr };
+  const match = (allRows || []).find(row =>
+    String(row.emp_code || row.code || row.staff_code || '').trim().toUpperCase() === code
+  );
+  return { data: match || null, error: null };
+}
+
 async function login() {
   const code = (document.getElementById('uiLoginId')?.value || '').trim().toUpperCase();
   const pin = (document.getElementById('uiLoginPin')?.value || '').trim();
@@ -217,21 +229,24 @@ async function login() {
     if (errEl) errEl.innerText = 'Please enter Staff ID and PIN.';
     return;
   }
-  if (!db) {
-    if (errEl) errEl.innerText = 'Supabase is not configured.';
+  if (!db || SUPABASE_URL.includes('YOUR_PROJECT')) {
+    if (errEl) errEl.innerText = 'Configure SUPABASE_URL and SUPABASE_ANON_KEY in app.js.';
     return;
   }
 
   try {
-    const { data, error } = await db
-      .from('employees')
-      .select('*')
-      .ilike('emp_code', code)
-      .eq('pin', pin)
-      .maybeSingle();
-
-    if (error || !data) {
-      if (errEl) errEl.innerText = 'Invalid Staff ID or PIN.';
+    const { data, error } = await findEmployeeByCode(code);
+    if (error) {
+      if (errEl) errEl.innerText = `Database error: ${error.message}`;
+      return;
+    }
+    if (!data) {
+      if (errEl) errEl.innerText = `Staff ID "${code}" not found.`;
+      return;
+    }
+    const storedPin = String(data.pin ?? data.pin_code ?? '').trim();
+    if (storedPin !== pin) {
+      if (errEl) errEl.innerText = 'Incorrect PIN.';
       return;
     }
 
@@ -277,7 +292,9 @@ async function initApp() {
     if (isAdminRole(currentUser.role)) {
       document.getElementById('uiAdminScreen')?.classList.remove('hidden');
       const accName = document.getElementById('uiAdminAccountName');
-      if (accName) accName.innerText = `${currentUser.full_name} (${currentUser.emp_code})`;
+      if (accName) {
+        accName.innerText = `${currentUser.full_name || 'Admin'} (${currentUser.emp_code || currentUser.code || 'ADMIN'})`;
+      }
       switchTab('uiAdminLogsPanel');
       await loadAdminDashboard();
     } else if (isSupervisorRole(currentUser.role)) {
@@ -294,7 +311,6 @@ async function initApp() {
   }
 }
 
-// --- Geo & Map Helpers ---
 function haversineMeters(lat1, lon1, lat2, lon2) {
   const R = 6371000;
   const toRad = d => (d * Math.PI) / 180;
@@ -309,12 +325,10 @@ function haversineMeters(lat1, lon1, lat2, lon2) {
 function attachMapTileLayer(mapInstance) {
   const darkLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
     maxZoom: 19,
-    subdomains: 'abcd',
-    attribution: '&copy; CARTO &copy; OpenStreetMap'
+    subdomains: 'abcd'
   });
   const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19,
-    attribution: '&copy; OpenStreetMap'
+    maxZoom: 19
   });
   let errs = 0;
   let switched = false;
@@ -341,7 +355,6 @@ function getAssignedSite() {
   );
 }
 
-// --- Employee Dashboard & History ---
 function closeEmpPanels() {
   document.getElementById('uiEmpMenuPanel')?.classList.add('hidden');
   document.getElementById('uiEmpProfilePanel')?.classList.add('hidden');
@@ -410,14 +423,15 @@ function renderEmployeeHistory() {
 
 async function loadEmployeeDashboard() {
   const site = getAssignedSite();
+  const code = currentUser.emp_code || currentUser.code || '';
   const shortName = document.getElementById('uiEmpShortName');
   const fullName = document.getElementById('uiEmpFullName');
   const roleText = document.getElementById('uiEmpRoleText');
   const siteTitle = document.getElementById('uiEmpSiteTitle');
   const siteMeta = document.getElementById('uiEmpSiteMeta');
 
-  if (shortName) shortName.innerText = currentUser.full_name || currentUser.emp_code;
-  if (fullName) fullName.innerText = `${currentUser.full_name} (${currentUser.emp_code})`;
+  if (shortName) shortName.innerText = currentUser.full_name || code;
+  if (fullName) fullName.innerText = `${currentUser.full_name} (${code})`;
   if (roleText) roleText.innerText = `Role: ${currentUser.role || 'Employee'}`;
   if (siteTitle) siteTitle.innerText = site ? site.name : 'No Site Assigned';
   if (siteMeta) {
@@ -584,7 +598,6 @@ function refreshGPS() {
   );
 }
 
-// --- Camera Selfie & Punch ---
 function initiatePunch(type) {
   pendingPunchType = type;
   openSelfieDrawer(type === 'IN' ? 'Clock In Selfie' : 'Clock Out Selfie');
@@ -723,7 +736,8 @@ async function changeOwnPin() {
   const next = (document.getElementById('uiEmpNewPin')?.value || '').trim();
   const msg = document.getElementById('uiEmpPinMsg');
   if (!msg) return;
-  if (curr !== String(currentUser.pin)) {
+  const currentPin = String(currentUser.pin ?? currentUser.pin_code ?? '').trim();
+  if (curr !== currentPin) {
     msg.className = 'text-xs text-rose-400 font-semibold';
     msg.innerText = 'Current PIN is incorrect.';
     return;
@@ -745,7 +759,6 @@ async function changeOwnPin() {
   msg.innerText = 'PIN updated.';
 }
 
-// --- Supervisor Dashboard ---
 function setSupervisorSection(secId) {
   document.querySelectorAll('.ui-sup-sec').forEach(el => el.classList.add('hidden'));
   document.getElementById(secId)?.classList.remove('hidden');
@@ -774,6 +787,7 @@ function switchSupMenuTab(panelId) {
 
 async function loadSupervisorDashboard() {
   const site = getAssignedSite();
+  const code = currentUser.emp_code || currentUser.code || '';
   const banner = document.getElementById('uiSupSiteBanner');
   const nameEl = document.getElementById('uiSupName');
   const siteInfo = document.getElementById('uiSupSiteInfo');
@@ -781,7 +795,7 @@ async function loadSupervisorDashboard() {
   const crewSel = document.getElementById('uiSupCrewSelect');
 
   if (banner) banner.innerText = `Site: ${site ? site.name : 'Unassigned'}`;
-  if (nameEl) nameEl.innerText = `${currentUser.full_name} (${currentUser.emp_code})`;
+  if (nameEl) nameEl.innerText = `${currentUser.full_name} (${code})`;
   if (siteInfo) siteInfo.innerText = `Site: ${site ? site.name : 'Unassigned'}`;
   if (holTag) holTag.innerText = site ? site.name : 'Own Site';
 
@@ -790,7 +804,7 @@ async function loadSupervisorDashboard() {
       ? allStaff.filter(s => String(s.location_id) === String(site.id))
       : allStaff;
     crewSel.innerHTML = siteCrew
-      .map(s => `<option value="${s.id}">${s.full_name} (${s.emp_code})</option>`)
+      .map(s => `<option value="${s.id}">${s.full_name} (${s.emp_code || s.code || ''})</option>`)
       .join('');
   }
 
@@ -876,18 +890,19 @@ async function submitManualAttendance() {
   const site = getAssignedSite();
   const today = getISTDateString(0);
   const nowTime = getISTNowHHMM();
-
   if (!empId) return;
-  const payload = {
-    employee_id: empId,
-    location_id: site?.id || null,
-    work_date: today,
-    clock_in_time: type === 'IN' ? nowTime : null,
-    clock_out_time: type === 'OUT' ? nowTime : null,
-    status: `Manual (${status})`,
-    remark
-  };
-  const { error } = await db.from('attendance_logs').insert([payload]);
+
+  const { error } = await db.from('attendance_logs').insert([
+    {
+      employee_id: empId,
+      location_id: site?.id || null,
+      work_date: today,
+      clock_in_time: type === 'IN' ? nowTime : null,
+      clock_out_time: type === 'OUT' ? nowTime : null,
+      status: `Manual (${status})`,
+      remark
+    }
+  ]);
   if (msg) {
     msg.className = error ? 'text-xs text-rose-400' : 'text-xs text-emerald-400 font-semibold';
     msg.innerText = error ? error.message : 'Manual entry saved.';
@@ -915,7 +930,8 @@ async function changeSupervisorPin() {
   const next = (document.getElementById('uiSupNewPin')?.value || '').trim();
   const msg = document.getElementById('uiSupPinMsg');
   if (!msg) return;
-  if (curr !== String(currentUser.pin)) {
+  const currentPin = String(currentUser.pin ?? currentUser.pin_code ?? '').trim();
+  if (curr !== currentPin) {
     msg.className = 'text-xs text-rose-400';
     msg.innerText = 'Current PIN incorrect.';
     return;
@@ -931,7 +947,6 @@ async function changeSupervisorPin() {
   msg.innerText = 'PIN updated.';
 }
 
-// --- Admin Dashboard ---
 function switchTab(panelId) {
   document.querySelectorAll('.ui-admin-panel').forEach(p => p.classList.add('hidden'));
   document.getElementById(panelId)?.classList.remove('hidden');
@@ -963,12 +978,11 @@ async function loadAdminDashboard() {
 
   todayLogsCache = logs || [];
 
+  const presentIds = new Set(todayLogsCache.filter(l => l.clock_in_time).map(l => l.employee_id));
   const kpiStaff = document.getElementById('uiKpiStaff');
   const kpiPresent = document.getElementById('uiKpiPresent');
   const kpiLeave = document.getElementById('uiKpiLeave');
   const kpiHolidays = document.getElementById('uiKpiHolidays');
-
-  const presentIds = new Set(todayLogsCache.filter(l => l.clock_in_time).map(l => l.employee_id));
   if (kpiStaff) kpiStaff.innerText = String(allStaff.length);
   if (kpiPresent) kpiPresent.innerText = String(presentIds.size);
   if (kpiLeave) kpiLeave.innerText = String(Math.max(0, allStaff.length - presentIds.size));
@@ -977,17 +991,10 @@ async function loadAdminDashboard() {
   const siteFilter = document.getElementById('uiLogSiteFilter');
   const empSiteSel = document.getElementById('uiNewEmpSite');
   const holSiteSel = document.getElementById('uiHolSite');
-  const addCrewSel = document.getElementById('uiAddLogCrew');
-
   const siteOpts = allSites.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
   if (siteFilter) siteFilter.innerHTML = '<option value="">All Sites</option>' + siteOpts;
   if (empSiteSel) empSiteSel.innerHTML = siteOpts;
   if (holSiteSel) holSiteSel.innerHTML = '<option value="">All Sites</option>' + siteOpts;
-  if (addCrewSel) {
-    addCrewSel.innerHTML = allStaff
-      .map(e => `<option value="${e.id}">${e.full_name} (${e.emp_code})</option>`)
-      .join('');
-  }
 
   applyAdminLogFilters();
   renderSitesList();
@@ -1024,7 +1031,7 @@ function applyAdminLogFilters() {
       const site = siteMap.get(String(l.location_id));
       return `<div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 flex items-center justify-between gap-2">
         <div class="min-w-0">
-          <p class="text-xs font-extrabold text-white truncate">${emp ? emp.full_name : l.employee_id} <span class="text-slate-400 font-semibold">(${emp?.emp_code || ''})</span></p>
+          <p class="text-xs font-extrabold text-white truncate">${emp ? emp.full_name : l.employee_id}</p>
           <p class="text-[11px] text-slate-400 truncate">${site?.name || 'Site'} • In ${l.clock_in_time || '--'} • Out ${l.clock_out_time || 'Open'}</p>
         </div>
         <span class="shrink-0 text-[10px] font-extrabold px-2.5 py-1 rounded-lg bg-sky-500/15 text-sky-300 border border-sky-400/25">
@@ -1040,11 +1047,9 @@ function renderSitesList() {
   if (!el) return;
   el.innerHTML = allSites
     .map(
-      s => `<div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 flex items-center justify-between gap-2">
-        <div>
-          <p class="text-xs font-extrabold text-white">${s.name}</p>
-          <p class="text-[11px] text-slate-400 tabular-nums">Radius: ${s.radius_m || 150}m • Shift: ${s.shift_start || '09:00'}–${s.shift_end || '17:00'}</p>
-        </div>
+      s => `<div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5">
+        <p class="text-xs font-extrabold text-white">${s.name}</p>
+        <p class="text-[11px] text-slate-400 tabular-nums">Radius: ${s.radius_m || 150}m</p>
       </div>`
     )
     .join('');
@@ -1052,19 +1057,13 @@ function renderSitesList() {
 
 function renderStaffList() {
   const el = document.getElementById('uiStaffList');
-  const roleFilter = document.getElementById('uiStaffRoleFilter')?.value || 'ALL';
   if (!el) return;
   const siteMap = new Map(allSites.map(s => [String(s.id), s.name]));
-  const filtered = allStaff.filter(
-    e => roleFilter === 'ALL' || String(e.role || '').toLowerCase() === roleFilter
-  );
-  el.innerHTML = filtered
+  el.innerHTML = allStaff
     .map(
-      e => `<div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 flex items-center justify-between gap-2">
-        <div>
-          <p class="text-xs font-extrabold text-white">${e.full_name} <span class="text-sky-400">(${e.emp_code})</span></p>
-          <p class="text-[11px] text-slate-400">${e.role || 'employee'} • ${siteMap.get(String(e.location_id)) || 'Unassigned'}</p>
-        </div>
+      e => `<div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5">
+        <p class="text-xs font-extrabold text-white">${e.full_name} <span class="text-sky-400">(${e.emp_code || e.code || ''})</span></p>
+        <p class="text-[11px] text-slate-400">${e.role || 'employee'} • ${siteMap.get(String(e.location_id)) || 'Unassigned'}</p>
       </div>`
     )
     .join('');
@@ -1088,12 +1087,9 @@ async function addLocation() {
   const latitude = parseFloat(document.getElementById('uiSiteLat')?.value);
   const longitude = parseFloat(document.getElementById('uiSiteLng')?.value);
   const radius_m = parseInt(document.getElementById('uiSiteRadius')?.value || '150', 10);
-  const shift_start = document.getElementById('uiSiteStart')?.value || '09:00';
-  const shift_end = document.getElementById('uiSiteEnd')?.value || '17:00';
-  const auto_clock_out = document.getElementById('uiSiteAutoOut')?.value || '20:00';
   if (!name || Number.isNaN(latitude) || Number.isNaN(longitude)) return;
 
-  await db.from('locations').insert([{ name, latitude, longitude, radius_m, shift_start, shift_end, auto_clock_out }]);
+  await db.from('locations').insert([{ name, latitude, longitude, radius_m }]);
   const { data } = await db.from('locations').select('*').order('name');
   allSites = data || [];
   renderSitesList();
@@ -1134,13 +1130,12 @@ function fillCurrentCoords() {
   });
 }
 
-// --- Exports ---
 function exportMyAttendanceReport() {
   if (typeof XLSX === 'undefined') return;
   const ws = XLSX.utils.json_to_sheet(empHistoryCache);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Attendance');
-  XLSX.writeFile(wb, `${currentUser.emp_code}_Attendance.xlsx`);
+  XLSX.writeFile(wb, `${currentUser.emp_code || 'Staff'}_Attendance.xlsx`);
 }
 
 function exportMyAttendancePDF() {
@@ -1153,7 +1148,7 @@ function exportMyAttendancePDF() {
     )
     .join('');
   win.document.write(
-    `<html><head><title>Attendance</title><style>body{font-family:sans-serif;padding:20px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ccc;padding:8px;text-align:left}</style></head><body><h2>${currentUser.full_name} (${currentUser.emp_code})</h2><table><thead><tr><th>Date</th><th>In</th><th>Out</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></body></html>`
+    `<html><head><title>Attendance</title><style>body{font-family:sans-serif;padding:20px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ccc;padding:8px;text-align:left}</style></head><body><h2>${currentUser.full_name}</h2><table><thead><tr><th>Date</th><th>In</th><th>Out</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></body></html>`
   );
   win.document.close();
   win.print();
@@ -1182,7 +1177,6 @@ function exportCSV() {
   URL.revokeObjectURL(url);
 }
 
-// --- Boot ---
 document.addEventListener('DOMContentLoaded', async () => {
   startISTClock();
   updateOfflineQueueBadge();
