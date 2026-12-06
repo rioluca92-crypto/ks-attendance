@@ -5,6 +5,8 @@ const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const IST_TZ = 'Asia/Kolkata';
 const MAX_EARLY_LATE_MINS = 60; // Strict maximum: 1 hour early or late clock-in
+const OFFLINE_QUEUE_KEY = 'ks_offline_punch_queue';
+const MAX_OFFLINE_QUEUE_ITEMS = 15;
 
 // Register PWA Service Worker
 if ('serviceWorker' in navigator) {
@@ -18,6 +20,7 @@ let capturedBlob = null;
 let mediaStream = null;
 let gpsReadings = [];
 let pendingPunchType = null;
+let adminTodayLogsCache = [];
 
 let empMap = null;
 let empUserMarker = null;
@@ -35,6 +38,12 @@ function getISTDateString(dateObj = new Date()) {
   const m = parts.find(p => p.type === 'month').value;
   const d = parts.find(p => p.type === 'day').value;
   return `${y}-${m}-${d}`;
+}
+
+function addDaysDateStr(dateStr, deltaDays) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays, 12, 0, 0));
+  return dt.toISOString().slice(0, 10);
 }
 
 function isValid24HourHHMM(val) {
@@ -103,8 +112,34 @@ function getFlexWindowMinutes(loc) {
   return Math.min(MAX_EARLY_LATE_MINS, parsed);
 }
 
+function getOtGraceMinutes(loc) {
+  const parsed = parseInt(loc?.ot_grace_minutes ?? 30, 10);
+  return Number.isNaN(parsed) || parsed < 0 ? 30 : parsed;
+}
+
+function getHalfDayMinutes(loc) {
+  const parsed = parseInt(loc?.half_day_minutes ?? 240, 10);
+  return Number.isNaN(parsed) || parsed <= 0 ? 240 : parsed;
+}
+
+function isHalfDayWorked(log, isSundayOrHoliday) {
+  if (isSundayOrHoliday || !log?.clock_in || !log?.clock_out) return false;
+  const threshold = getHalfDayMinutes(log.locations || currentLocation);
+  const worked = Math.max(0, Math.round(log.total_minutes || 0));
+  return worked > 0 && worked < threshold;
+}
+
 function getAutoClockOutTime(loc) {
   return loc?.auto_clock_out || loc?.shift_end || '20:00:00';
+}
+
+function computeAutoClockOutMs(workDateStr, loc) {
+  const autoOutTime = getAutoClockOutTime(loc);
+  const useNextDay =
+    Boolean(loc?.auto_clock_out_next_day) ||
+    (loc?.shift_start && autoOutTime.slice(0, 5) < loc.shift_start.slice(0, 5));
+  const targetDate = useNextDay ? addDaysDateStr(workDateStr, 1) : workDateStr;
+  return new Date(buildISTTimestamp(targetDate, autoOutTime)).getTime();
 }
 
 // Validates Clock In within ±1 hour (or configured window capped at 60m) of shift_start
@@ -134,46 +169,29 @@ function validateEarlyLateClockIn(workDateStr, nowMs, location) {
   return { ok: true, label: 'Present' };
 }
 
-// Splits worked minutes into Regular vs Overtime (Post-Shift, Sunday, or Holiday)
-function splitRegularAndOvertimeMinutes(log, isSundayOrHoliday) {
+// Counts everyday OT (including Sunday & Holiday, with post-shift grace threshold)
+function computeDayOvertimeMinutes(log, isSundayOrHoliday) {
   const totalMins = Math.max(0, Math.round(log.total_minutes || 0));
-  if (!log.clock_in || !log.clock_out) {
-    return { regularMins: 0, overtimeMins: 0, postShiftOtMins: 0, restHolidayOtMins: 0 };
-  }
+  if (!log.clock_in || !log.clock_out) return 0;
 
-  // Sundays and official holidays count 100% as overtime
+  // Sundays and official holidays count full worked duration as OT
   if (isSundayOrHoliday || String(log.status || '').startsWith('Overtime')) {
-    return {
-      regularMins: 0,
-      overtimeMins: totalMins,
-      postShiftOtMins: 0,
-      restHolidayOtMins: totalMins
-    };
+    return totalMins;
   }
 
   const shiftEndStr = log.locations?.shift_end || currentLocation?.shift_end;
-  if (!shiftEndStr || !log.work_date) {
-    return { regularMins: totalMins, overtimeMins: 0, postShiftOtMins: 0, restHolidayOtMins: 0 };
-  }
+  if (!shiftEndStr || !log.work_date) return 0;
 
+  const graceMins = getOtGraceMinutes(log.locations || currentLocation);
   const inMs = new Date(log.clock_in).getTime();
   const outMs = new Date(log.clock_out).getTime();
   const shiftEndMs = new Date(buildISTTimestamp(log.work_date, shiftEndStr)).getTime();
+  const otThresholdMs = shiftEndMs + graceMins * 60000;
 
-  if (outMs <= shiftEndMs) {
-    return { regularMins: totalMins, overtimeMins: 0, postShiftOtMins: 0, restHolidayOtMins: 0 };
-  }
+  if (outMs <= otThresholdMs) return 0;
 
-  const postShiftMs = Math.max(0, outMs - Math.max(inMs, shiftEndMs));
-  const postShiftOtMins = Math.min(totalMins, Math.round(postShiftMs / 60000));
-  const regularMins = Math.max(0, totalMins - postShiftOtMins);
-
-  return {
-    regularMins,
-    overtimeMins: postShiftOtMins,
-    postShiftOtMins,
-    restHolidayOtMins: 0
-  };
+  const otMs = Math.max(0, outMs - Math.max(inMs, otThresholdMs));
+  return Math.min(totalMins, Math.round(otMs / 60000));
 }
 
 // Live IST 12-Hour Header Clock
@@ -197,25 +215,198 @@ setInterval(() => {
   }
 }, 1000);
 
-// === AUTOMATIC CLOCK-OUT ENGINE (USES ADMIN 24h auto_clock_out) ===
+// === OFFLINE PUNCH QUEUE (WITH STORAGE QUOTA GUARD) & AUTO-SYNC ===
+function readOfflineQueue() {
+  try {
+    return JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
+  } catch {
+    return [];
+  }
+}
+
+function writeOfflineQueue(queue) {
+  localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(queue));
+  updateOfflineQueueBadge();
+}
+
+function updateOfflineQueueBadge() {
+  const btn = document.getElementById('syncQueueBtn');
+  if (!btn) return;
+  const count = readOfflineQueue().length;
+  if (count > 0) {
+    btn.classList.remove('hidden');
+    btn.innerText = `Sync (${count})`;
+  } else {
+    btn.classList.add('hidden');
+  }
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+function dataUrlToBlob(dataUrl) {
+  const [header, base64] = dataUrl.split(',');
+  const mimeMatch = header.match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+async function enqueueOfflinePunch(item) {
+  const queue = readOfflineQueue();
+
+  if (queue.length >= MAX_OFFLINE_QUEUE_ITEMS) {
+    showPunchToast(
+      `⚠️ Offline queue full (${MAX_OFFLINE_QUEUE_ITEMS} max). Connect to internet to sync pending punches first.`
+    );
+    return false;
+  }
+
+  queue.push(item);
+  try {
+    localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(queue));
+    updateOfflineQueueBadge();
+    return true;
+  } catch (_) {
+    while (queue.length > 1) {
+      queue.shift();
+      try {
+        localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(queue));
+        updateOfflineQueueBadge();
+        showPunchToast('⚠️ Device storage low: trimmed oldest queued item to save latest punch.');
+        return true;
+      } catch (_inner) {
+        // keep trimming oldest
+      }
+    }
+    showPunchToast('❌ Device storage full: cannot save offline punch.');
+    return false;
+  }
+}
+
+async function syncOfflineQueue() {
+  if (!navigator.onLine) {
+    showPunchToast('⚠️ Still offline. Queued punches will sync automatically once connected.');
+    return;
+  }
+
+  const queue = readOfflineQueue();
+  if (queue.length === 0) return;
+
+  const remaining = [];
+  let syncedCount = 0;
+
+  for (const item of queue) {
+    try {
+      const blob = dataUrlToBlob(item.selfieDataUrl);
+      const fileName = `${item.workDate}_${item.empCode}_${item.punchType}_OFFLINE_${item.id}.jpg`;
+      const { error: upErr } = await db.storage.from('selfies').upload(fileName, blob);
+      if (upErr) {
+        remaining.push(item);
+        continue;
+      }
+      const { data: pubUrl } = db.storage.from('selfies').getPublicUrl(fileName);
+
+      if (item.punchType === 'IN') {
+        const { data: existing } = await db
+          .from('attendance_logs')
+          .select('id')
+          .eq('employee_id', item.employeeId)
+          .eq('work_date', item.workDate)
+          .maybeSingle();
+
+        if (!existing) {
+          const { error: insErr } = await db.from('attendance_logs').insert({
+            employee_id: item.employeeId,
+            location_id: item.locationId,
+            work_date: item.workDate,
+            clock_in: item.punchedAtIso,
+            status: `${item.status} (Synced Offline)`,
+            in_lat: item.lat,
+            in_lng: item.lng,
+            in_accuracy: item.accuracy,
+            selfie_url: pubUrl.publicUrl
+          });
+          if (insErr) {
+            remaining.push(item);
+            continue;
+          }
+        }
+      } else {
+        const { data: existing } = await db
+          .from('attendance_logs')
+          .select('*')
+          .eq('employee_id', item.employeeId)
+          .eq('work_date', item.workDate)
+          .maybeSingle();
+
+        if (existing) {
+          const minsWorked = Math.max(
+            0,
+            Math.round((new Date(item.punchedAtIso).getTime() - new Date(existing.clock_in).getTime()) / 60000)
+          );
+          const { error: updErr } = await db
+            .from('attendance_logs')
+            .update({
+              clock_out: item.punchedAtIso,
+              total_minutes: minsWorked,
+              out_selfie_url: pubUrl.publicUrl,
+              out_lat: item.lat,
+              out_lng: item.lng,
+              status: String(existing.status || '').includes('Synced Offline')
+                ? existing.status
+                : `${existing.status} (Synced Offline)`
+            })
+            .eq('id', existing.id);
+          if (updErr) {
+            remaining.push(item);
+            continue;
+          }
+        }
+      }
+
+      syncedCount += 1;
+    } catch {
+      remaining.push(item);
+    }
+  }
+
+  writeOfflineQueue(remaining);
+  if (syncedCount > 0) {
+    showPunchToast(`✅ Synced ${syncedCount} offline punch(es) to server.`);
+    if (currentUser?.role === 'employee') loadEmployeeDashboard();
+    if (currentUser?.role === 'admin') loadAdminDashboard();
+  }
+}
+
+window.addEventListener('online', () => {
+  syncOfflineQueue();
+});
+
+// === AUTOMATIC CLOCK-OUT ENGINE (SUPPORTS 24H & NEXT-DAY OVERNIGHT) ===
 async function runAutoClockOutCheck() {
   try {
     const now = new Date();
-    const todayIST = getISTDateString(now);
-
     const { data: openLogs, error } = await db
       .from('attendance_logs')
-      .select('*, locations(shift_end, auto_clock_out)')
+      .select('*, locations(shift_start, shift_end, auto_clock_out, auto_clock_out_next_day)')
       .is('clock_out', null);
 
     if (error || !openLogs || openLogs.length === 0) return;
 
     for (const log of openLogs) {
-      const autoOutTime = getAutoClockOutTime(log.locations);
-      const autoOutIso = buildISTTimestamp(log.work_date, autoOutTime);
-      const autoOutMs = new Date(autoOutIso).getTime();
+      const autoOutMs = computeAutoClockOutMs(log.work_date, log.locations);
 
-      if (now.getTime() >= autoOutMs || log.work_date < todayIST) {
+      if (now.getTime() >= autoOutMs) {
         const inMs = new Date(log.clock_in).getTime();
         const effectiveOutMs = Math.max(inMs, autoOutMs);
         const minsWorked = Math.max(0, Math.round((effectiveOutMs - inMs) / 60000));
@@ -240,7 +431,10 @@ async function runAutoClockOutCheck() {
 }
 
 setInterval(() => {
-  if (currentUser) runAutoClockOutCheck();
+  if (currentUser) {
+    runAutoClockOutCheck();
+    if (navigator.onLine && readOfflineQueue().length > 0) syncOfflineQueue();
+  }
 }, 60000);
 
 // === AUTHENTICATION & PIN MANAGEMENT ===
@@ -342,6 +536,7 @@ async function changeOwnPin() {
 }
 
 window.onload = () => {
+  updateOfflineQueueBadge();
   const saved = localStorage.getItem('ks_user');
   if (saved) {
     currentUser = JSON.parse(saved);
@@ -353,8 +548,12 @@ window.onload = () => {
 async function initApp() {
   document.getElementById('loginView').classList.add('hidden');
   document.getElementById('logoutBtn').classList.remove('hidden');
+  updateOfflineQueueBadge();
 
-  await runAutoClockOutCheck();
+  if (navigator.onLine) {
+    await runAutoClockOutCheck();
+    await syncOfflineQueue();
+  }
 
   if (currentUser.role === 'admin') {
     document.getElementById('adminView').classList.remove('hidden');
@@ -513,7 +712,7 @@ function refreshGPS() {
   );
 }
 
-// === EMPLOYEE DRAWERS & LIVE SELFIE (REQUIRED FOR CLOCK IN & CLOCK OUT) ===
+// === EMPLOYEE DRAWERS, HISTORY & LIVE SELFIE ===
 function toggleEmpDrawer(id) {
   const target = document.getElementById(id);
   const willOpen = target?.classList.contains('hidden');
@@ -522,9 +721,65 @@ function toggleEmpDrawer(id) {
 }
 
 function closeEmpDrawers() {
-  ['drawerSelfie', 'drawerDetails'].forEach(id => {
+  ['drawerSelfie', 'drawerDetails', 'drawerHistory'].forEach(id => {
     document.getElementById(id)?.classList.add('hidden');
   });
+}
+
+async function openHistoryDrawer() {
+  toggleEmpDrawer('drawerHistory');
+  const listEl = document.getElementById('empHistoryList');
+  const labelEl = document.getElementById('historyMonthLabel');
+  if (!listEl || !currentUser) return;
+
+  const today = getISTDateString();
+  const monthStart = today.slice(0, 7) + '-01';
+  labelEl.innerText = `Month: ${today.slice(0, 7)}`;
+  listEl.innerHTML = '<p class="text-slate-400">Loading history...</p>';
+
+  const [{ data: logs }, { data: holidays }] = await Promise.all([
+    db
+      .from('attendance_logs')
+      .select('*, locations(shift_end, ot_grace_minutes, half_day_minutes)')
+      .eq('employee_id', currentUser.id)
+      .gte('work_date', monthStart)
+      .lte('work_date', today)
+      .order('work_date', { ascending: false }),
+    db.from('holidays').select('*').gte('holiday_date', monthStart).lte('holiday_date', today)
+  ]);
+
+  const holMap = new Map((holidays || []).map(h => [h.holiday_date, h.title]));
+  const logMap = new Map((logs || []).map(l => [l.work_date, l]));
+
+  const allMonthDates = enumerateDateRange(monthStart, today).reverse();
+  listEl.innerHTML = allMonthDates
+    .map(d => {
+      const isSun = isSundayDateStr(d);
+      const holTitle = holMap.get(d);
+      const log = logMap.get(d);
+
+      if (log) {
+        const otMins = computeDayOvertimeMinutes(log, isSun || Boolean(holTitle));
+        return `
+        <div class="bg-slate-800/90 border border-slate-700 rounded-xl px-3 py-2 flex justify-between items-center">
+          <div>
+            <p class="font-bold text-white">${formatDisplayDateDDMMYYYY(d)} • <span class="text-slate-300 font-normal">${holTitle ? `Holiday (${holTitle})` : isSun ? 'Sunday' : getWeekdayName(d)}</span></p>
+            <p class="text-[11px] text-slate-400">In: ${formatTime12Lower(log.clock_in)} • Out: ${log.clock_out ? formatTime12Lower(log.clock_out) : 'Active'}</p>
+          </div>
+          <span class="px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 font-bold text-[11px]">OT: ${formatDurationHHMM(otMins)}</span>
+        </div>
+      `;
+      }
+
+      if (holTitle) {
+        return `<div class="bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 flex justify-between items-center text-amber-300"><span>${formatDisplayDateDDMMYYYY(d)}</span><span class="font-semibold">Holiday (${holTitle})</span></div>`;
+      }
+      if (isSun) {
+        return `<div class="bg-slate-800/60 border border-slate-700/70 rounded-xl px-3 py-2 flex justify-between items-center text-slate-300"><span>${formatDisplayDateDDMMYYYY(d)}</span><span class="font-semibold">Sunday</span></div>`;
+      }
+      return `<div class="bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2 flex justify-between items-center text-red-300"><span>${formatDisplayDateDDMMYYYY(d)} (${getWeekdayName(d)})</span><span class="font-semibold">Leave</span></div>`;
+    })
+    .join('');
 }
 
 function openSelfieDrawer(punchType) {
@@ -574,7 +829,7 @@ async function startCamera() {
     document.getElementById('cameraPlaceholder').classList.add('hidden');
     document.getElementById('selfiePreview').classList.add('hidden');
     document.getElementById('snapBtn').classList.remove('hidden');
-  } catch (e) {
+  } catch (_) {
     alert('Camera access is required for live selfie attendance.');
   }
 }
@@ -642,8 +897,9 @@ async function loadEmployeeDashboard() {
 
   if (currentLocation) {
     const autoOutStr = getAutoClockOutTime(currentLocation).slice(0, 5);
+    const nextDayTag = currentLocation.auto_clock_out_next_day ? ' (+1d)' : '';
     document.getElementById('empSiteInfo').innerText =
-      `Site: ${currentLocation.name} | Shift: ${formatShiftTime12(currentLocation.shift_start)}–${formatShiftTime12(currentLocation.shift_end)} | Auto-Out: ${formatShiftTime12(autoOutStr)} (${autoOutStr} 24h)`;
+      `Site: ${currentLocation.name} | Shift: ${formatShiftTime12(currentLocation.shift_start)}–${formatShiftTime12(currentLocation.shift_end)} | Auto-Out: ${formatShiftTime12(autoOutStr)}${nextDayTag}`;
   }
 
   initEmployeeMap();
@@ -714,18 +970,25 @@ async function loadEmployeeDashboard() {
   const holidaySet = new Set((monthHolidays || []).map(h => h.holiday_date));
 
   if (monthLogs) {
-    document.getElementById('myPresentCount').innerText = monthLogs.length;
     let totalMins = 0;
-    let overtimeMins = 0;
+    let totalOtMins = 0;
+    let presentScore = 0;
 
     monthLogs.forEach(l => {
       totalMins += l.total_minutes || 0;
       const isSunOrHol = isSundayDateStr(l.work_date) || holidaySet.has(l.work_date);
-      const split = splitRegularAndOvertimeMinutes(l, isSunOrHol);
-      overtimeMins += split.overtimeMins;
+      totalOtMins += computeDayOvertimeMinutes(l, isSunOrHol);
+      if (isSunOrHol) {
+        presentScore += 1;
+      } else if (l.clock_out && isHalfDayWorked(l, false)) {
+        presentScore += 0.5;
+      } else {
+        presentScore += 1;
+      }
     });
 
-    document.getElementById('myOvertimeCount').innerText = formatDurationHHMM(overtimeMins);
+    document.getElementById('myPresentCount').innerText = presentScore;
+    document.getElementById('myOvertimeCount').innerText = formatDurationHHMM(totalOtMins);
     document.getElementById('myHoursCount').innerText = formatDurationHHMM(totalMins);
   }
 }
@@ -751,7 +1014,6 @@ function initiatePunch(type) {
     }
   }
 
-  // Enforce ±1-hour clock-in window on regular working days
   if (type === 'IN') {
     const today = getISTDateString();
     if (!isSundayDateStr(today)) {
@@ -806,6 +1068,41 @@ async function handlePunch(type) {
   const today = getISTDateString();
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
+
+  // Offline queueing when network is unavailable
+  if (!navigator.onLine) {
+    const offlineCanvas = document.getElementById('compressCanvas');
+    const offlineBlob = offlineCanvas?.toDataURL
+      ? dataUrlToBlob(offlineCanvas.toDataURL('image/jpeg', 0.52))
+      : capturedBlob;
+    const selfieDataUrl = await blobToDataUrl(offlineBlob);
+    capturedBlob = null;
+
+    const check =
+      type === 'IN' && !isSundayDateStr(today)
+        ? validateEarlyLateClockIn(today, nowMs, currentLocation)
+        : { ok: true, label: isSundayDateStr(today) ? 'Overtime (Sunday)' : 'Present' };
+
+    const saved = await enqueueOfflinePunch({
+      id: `${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
+      employeeId: currentUser.id,
+      empCode: currentUser.emp_code,
+      locationId: currentLocation?.id || null,
+      workDate: today,
+      punchType: type,
+      punchedAtIso: nowIso,
+      status: check.label || 'Present',
+      lat: liveCoords.latitude,
+      lng: liveCoords.longitude,
+      accuracy: liveCoords.accuracy,
+      selfieDataUrl
+    });
+
+    if (saved) {
+      showPunchToast(`📦 Offline: ${type === 'IN' ? 'Clock In' : 'Clock Out'} queued to sync.`);
+    }
+    return;
+  }
 
   if (type === 'IN') {
     const [{ data: holToday }, { data: existing }] = await Promise.all([
@@ -886,11 +1183,19 @@ async function handlePunch(type) {
 
     const minsWorked = Math.max(0, Math.round((nowMs - new Date(existing.clock_in).getTime()) / 60000));
     let finalStatus = existing.status || 'Present';
+    const isSunOrHol = isSundayDateStr(today) || String(finalStatus).startsWith('Overtime');
+    const halfDayLimit = getHalfDayMinutes(currentLocation);
 
-    if (currentLocation?.shift_end && !String(finalStatus).startsWith('Overtime')) {
+    if (!isSunOrHol && minsWorked > 0 && minsWorked < halfDayLimit) {
+      if (!String(finalStatus).includes('Half Day')) {
+        finalStatus = `${finalStatus} (Half Day <${halfDayLimit}m)`;
+      }
+    } else if (currentLocation?.shift_end && !isSunOrHol) {
+      const graceMs = getOtGraceMinutes(currentLocation) * 60000;
+      const otStartMs = new Date(buildISTTimestamp(today, currentLocation.shift_end)).getTime() + graceMs;
       const shiftEndMs = new Date(buildISTTimestamp(today, currentLocation.shift_end)).getTime();
-      if (nowMs > shiftEndMs && !finalStatus.includes('Post-Shift OT')) {
-        finalStatus = `${finalStatus} + Post-Shift OT`;
+      if (nowMs > otStartMs && !finalStatus.includes('OT')) {
+        finalStatus = `${finalStatus} + OT`;
       } else if (nowMs < shiftEndMs - 15 * 60000 && !finalStatus.includes('Early Out')) {
         finalStatus = `${finalStatus} (Early Out)`;
       }
@@ -1094,10 +1399,118 @@ async function autoCleanOldSelfies(days = 180) {
   }
 }
 
-// === ADMIN DASHBOARD & EDIT CLOCK TIME ENTRIES ===
+// === SELFIE PREVIEW MODAL ===
+function openSelfieModal(url, title, meta) {
+  if (!url) return;
+  document.getElementById('selfieModalImg').src = url;
+  document.getElementById('selfieModalTitle').innerText = title || 'Selfie Preview';
+  document.getElementById('selfieModalMeta').innerText = meta || '';
+  document.getElementById('selfieModal').classList.remove('hidden');
+}
+
+function closeSelfieModal() {
+  document.getElementById('selfieModal').classList.add('hidden');
+  document.getElementById('selfieModalImg').src = '';
+}
+
+// === ADMIN DASHBOARD, FILTERS, FORCE CLOCK-OUT & EDIT CLOCK TIME ===
 function switchTab(tabId) {
   document.querySelectorAll('.admin-tab').forEach(el => el.classList.add('hidden'));
   document.getElementById(tabId).classList.remove('hidden');
+}
+
+function renderAdminLogs(logs) {
+  const container = document.getElementById('logsList');
+  if (!container) return;
+
+  container.innerHTML =
+    (logs || [])
+      .map(
+        l => `
+    <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 flex items-center gap-3">
+      <div class="flex flex-col gap-1 shrink-0">
+        ${
+          l.selfie_url
+            ? `<img src="${l.selfie_url}" onclick="openSelfieModal('${l.selfie_url}', '${(l.employees?.full_name || '').replace(/'/g, '')} — Clock In', '${l.work_date} • ${formatISTTime12(l.clock_in)}')" title="Tap to preview Clock In Selfie" class="w-11 h-11 rounded-lg object-cover bg-slate-900 cursor-pointer active:scale-95" />`
+            : `<div class="w-11 h-11 rounded-lg bg-purple-500/20 border border-purple-500/30 flex items-center justify-center text-[9px] font-bold text-purple-300">MANUAL</div>`
+        }
+        ${
+          l.out_selfie_url
+            ? `<img src="${l.out_selfie_url}" onclick="openSelfieModal('${l.out_selfie_url}', '${(l.employees?.full_name || '').replace(/'/g, '')} — Clock Out', '${l.work_date} • ${formatISTTime12(l.clock_out)}')" title="Tap to preview Clock Out Selfie" class="w-11 h-11 rounded-lg object-cover bg-slate-900 border border-amber-500/40 cursor-pointer active:scale-95" />`
+            : ''
+        }
+      </div>
+      <div class="flex-1 text-xs min-w-0">
+        <div class="flex justify-between items-start gap-1.5">
+          <p class="font-bold text-white truncate">${l.employees?.full_name} (${l.employees?.emp_code})</p>
+          <div class="flex gap-1 shrink-0">
+            ${
+              !l.clock_out
+                ? `<button onclick="forceClockOutEntry('${l.id}')" class="bg-amber-600/25 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded-lg text-[10px] font-semibold">Force Out</button>`
+                : ''
+            }
+            <button onclick="editClockEntry('${l.id}')" class="bg-blue-600/20 text-blue-400 border border-blue-500/40 px-2 py-0.5 rounded-lg text-[10px] font-semibold">
+              Edit
+            </button>
+          </div>
+        </div>
+        <p class="text-slate-400 mt-0.5">${l.locations?.name || 'Site'}</p>
+        <p class="text-slate-300 mt-0.5">
+          In: <b>${formatISTTime12(l.clock_in)}</b> • Out: <b>${l.clock_out ? formatISTTime12(l.clock_out) : 'Active'}</b>
+        </p>
+        <p class="text-blue-300 text-[11px] mt-0.5">
+          Duration: <b>${l.clock_out ? formatDurationHHMM(l.total_minutes) : 'In Progress'}</b>
+        </p>
+        <span class="inline-block mt-1 px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[10px]">${l.status}</span>
+      </div>
+    </div>
+  `
+      )
+      .join('') || '<p class="text-xs text-slate-400">No attendance punches match the selected filter.</p>';
+}
+
+function applyAdminLogFilters() {
+  const siteId = document.getElementById('logSiteFilter')?.value || '';
+  const statusFilter = document.getElementById('logStatusFilter')?.value || 'ALL';
+
+  const filtered = adminTodayLogsCache.filter(l => {
+    if (siteId && l.location_id !== siteId) return false;
+    const stUpper = String(l.status || '').toUpperCase();
+    if (statusFilter === 'ACTIVE') return !l.clock_out;
+    if (statusFilter !== 'ALL') return stUpper.includes(statusFilter);
+    return true;
+  });
+
+  renderAdminLogs(filtered);
+}
+
+async function forceClockOutEntry(logId) {
+  const { data: log, error: fetchErr } = await db
+    .from('attendance_logs')
+    .select('*, employees(full_name, emp_code)')
+    .eq('id', logId)
+    .single();
+
+  if (fetchErr || !log) return alert('Could not load punch entry.');
+  if (!confirm(`Force Clock Out ${log.employees?.full_name} right now?`)) return;
+
+  const nowIso = new Date().toISOString();
+  const minsWorked = Math.max(0, Math.round((Date.now() - new Date(log.clock_in).getTime()) / 60000));
+  const updatedStatus = String(log.status || '').includes('Force-Out')
+    ? log.status
+    : `${log.status} (Force-Out)`;
+
+  const { error } = await db
+    .from('attendance_logs')
+    .update({
+      clock_out: nowIso,
+      total_minutes: minsWorked,
+      status: updatedStatus
+    })
+    .eq('id', logId);
+
+  if (error) return alert('Error forcing clock out: ' + error.message);
+  loadAdminDashboard();
 }
 
 async function loadAdminDashboard() {
@@ -1113,7 +1526,7 @@ async function loadAdminDashboard() {
     db.from('employees').select('*, locations(name)').eq('role', 'employee'),
     db
       .from('attendance_logs')
-      .select('*, employees(full_name, emp_code), locations(name, shift_end, auto_clock_out)')
+      .select('*, employees(full_name, emp_code), locations(name, shift_end, auto_clock_out, auto_clock_out_next_day, ot_grace_minutes, half_day_minutes)')
       .eq('work_date', today),
     db.from('locations').select('*'),
     db.from('holidays').select('*').order('holiday_date', { ascending: true })
@@ -1133,59 +1546,34 @@ async function loadAdminDashboard() {
   const dayBadge = document.getElementById('adminDayBadge');
   if (dayBadge) {
     dayBadge.innerText = isHolidayToday
-      ? 'Holiday (Overtime)'
+      ? 'Holiday (Everyday OT)'
       : isSundayToday
-      ? 'Sunday (Overtime)'
+      ? 'Sunday (Everyday OT)'
       : 'Regular Working Day';
   }
 
-  document.getElementById('logsList').innerHTML =
-    (logs || [])
-      .map(
-        l => `
-    <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 flex items-center gap-3">
-      <div class="flex flex-col gap-1 shrink-0">
-        ${
-          l.selfie_url
-            ? `<img src="${l.selfie_url}" title="Clock In Selfie" class="w-11 h-11 rounded-lg object-cover bg-slate-900" />`
-            : `<div class="w-11 h-11 rounded-lg bg-purple-500/20 border border-purple-500/30 flex items-center justify-center text-[9px] font-bold text-purple-300">MANUAL</div>`
-        }
-        ${
-          l.out_selfie_url
-            ? `<img src="${l.out_selfie_url}" title="Clock Out Selfie" class="w-11 h-11 rounded-lg object-cover bg-slate-900 border border-amber-500/40" />`
-            : ''
-        }
-      </div>
-      <div class="flex-1 text-xs min-w-0">
-        <div class="flex justify-between items-start gap-2">
-          <p class="font-bold text-white truncate">${l.employees?.full_name} (${l.employees?.emp_code})</p>
-          <button onclick="editClockEntry('${l.id}')" class="bg-blue-600/20 text-blue-400 border border-blue-500/40 px-2 py-0.5 rounded-lg text-[10px] font-semibold shrink-0">
-            Edit Time
-          </button>
-        </div>
-        <p class="text-slate-400 mt-0.5">${l.locations?.name || 'Site'}</p>
-        <p class="text-slate-300 mt-0.5">
-          In: <b>${formatISTTime12(l.clock_in)}</b> • Out: <b>${l.clock_out ? formatISTTime12(l.clock_out) : 'Active'}</b>
-        </p>
-        <p class="text-blue-300 text-[11px] mt-0.5">
-          Duration: <b>${l.clock_out ? formatDurationHHMM(l.total_minutes) : 'In Progress'}</b>
-        </p>
-        <span class="inline-block mt-1 px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[10px]">${l.status}</span>
-      </div>
-    </div>
-  `
-      )
-      .join('') || '<p class="text-xs text-slate-400">No attendance punches recorded today.</p>';
+  const siteFilterEl = document.getElementById('logSiteFilter');
+  if (siteFilterEl) {
+    const prevSite = siteFilterEl.value;
+    siteFilterEl.innerHTML =
+      '<option value="">All Sites</option>' +
+      (sites || []).map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+    siteFilterEl.value = prevSite;
+  }
+
+  adminTodayLogsCache = logs || [];
+  applyAdminLogFilters();
 
   document.getElementById('sitesList').innerHTML = (sites || [])
     .map(s => {
       const autoOut24 = getAutoClockOutTime(s).slice(0, 5);
+      const nextDayLabel = s.auto_clock_out_next_day ? ' (+1d)' : '';
       return `
     <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between items-center gap-2">
       <div>
         <p class="font-bold">${s.name}</p>
         <p class="text-slate-400">
-          Shift: ${formatShiftTime12(s.shift_start)}–${formatShiftTime12(s.shift_end)} (OT after end) • Auto-Out: ${formatShiftTime12(autoOut24)} (${autoOut24} 24h) • ±${getFlexWindowMinutes(s)}m In
+          Shift: ${formatShiftTime12(s.shift_start)}–${formatShiftTime12(s.shift_end)} (Grace ${getOtGraceMinutes(s)}m • Half ${getHalfDayMinutes(s)}m) • Auto-Out: ${formatShiftTime12(autoOut24)}${nextDayLabel} (${autoOut24} 24h) • ±${getFlexWindowMinutes(s)}m In
         </p>
       </div>
       <div class="flex gap-1.5 shrink-0">
@@ -1254,7 +1642,7 @@ async function loadAdminDashboard() {
 async function editClockEntry(logId) {
   const { data: log, error: fetchErr } = await db
     .from('attendance_logs')
-    .select('*, employees(full_name, emp_code)')
+    .select('*, employees(full_name, emp_code), locations(shift_end, ot_grace_minutes, half_day_minutes)')
     .eq('id', logId)
     .single();
 
@@ -1284,6 +1672,9 @@ async function editClockEntry(logId) {
   const updatedInIso = buildISTTimestamp(log.work_date, newIn.trim());
   let updatedOutIso = null;
   let totalMinutes = null;
+  let nextStatus = String(log.status || '').includes('Edited')
+    ? log.status
+    : `${log.status} (Edited)`;
 
   if (newOut.trim() !== '') {
     updatedOutIso = buildISTTimestamp(log.work_date, newOut.trim());
@@ -1292,11 +1683,12 @@ async function editClockEntry(logId) {
       return alert('Clock Out time cannot be earlier than Clock In time.');
     }
     totalMinutes = Math.round(diffMs / 60000);
+    const isSunOrHol = isSundayDateStr(log.work_date) || String(nextStatus).startsWith('Overtime');
+    const halfDayLimit = getHalfDayMinutes(log.locations);
+    if (!isSunOrHol && totalMinutes > 0 && totalMinutes < halfDayLimit && !nextStatus.includes('Half Day')) {
+      nextStatus = `${nextStatus} (Half Day <${halfDayLimit}m)`;
+    }
   }
-
-  const editedStatus = String(log.status || '').includes('Edited')
-    ? log.status
-    : `${log.status} (Edited)`;
 
   const { error } = await db
     .from('attendance_logs')
@@ -1304,7 +1696,7 @@ async function editClockEntry(logId) {
       clock_in: updatedInIso,
       clock_out: updatedOutIso,
       total_minutes: totalMinutes,
-      status: editedStatus
+      status: nextStatus
     })
     .eq('id', logId);
 
@@ -1323,6 +1715,12 @@ async function addLocation() {
   const shiftStart = document.getElementById('siteStart').value;
   const shiftEnd = document.getElementById('siteEnd').value;
   const autoClockOut = document.getElementById('siteAutoOut')?.value || shiftEnd;
+  const autoOutNextDay = Boolean(document.getElementById('siteAutoOutNextDay')?.checked);
+  const otGrace = Math.max(0, Math.min(120, parseInt(document.getElementById('siteOtGrace')?.value || '30', 10) || 30));
+  const halfDayMins = Math.max(
+    30,
+    Math.min(720, parseInt(document.getElementById('siteHalfDayMins')?.value || '240', 10) || 240)
+  );
 
   if (!isValid24HourHHMM(shiftStart) || !isValid24HourHHMM(shiftEnd) || !isValid24HourHHMM(autoClockOut)) {
     return alert('Please enter valid 24-hour times (HH:MM, from 00:00 to 23:59).');
@@ -1344,6 +1742,9 @@ async function addLocation() {
     shift_start: shiftStart,
     shift_end: shiftEnd,
     auto_clock_out: autoClockOut,
+    auto_clock_out_next_day: autoOutNextDay,
+    ot_grace_minutes: otGrace,
+    half_day_minutes: halfDayMins,
     flex_minutes: flexVal
   });
   loadAdminDashboard();
@@ -1394,6 +1795,21 @@ async function editLocation(id) {
   if (autoClockOut === null) return;
   if (!isValid24HourHHMM(autoClockOut)) return alert('Auto Clock-Out must be valid 24h HH:MM (00:00 - 23:59).');
 
+  const nextDayAns = prompt(
+    'Is Auto Clock-Out on the NEXT calendar day? (yes/no):',
+    site.auto_clock_out_next_day ? 'yes' : 'no'
+  );
+  if (nextDayAns === null) return;
+  const nextDayBool = ['yes', 'y', 'true', '1'].includes(nextDayAns.trim().toLowerCase());
+
+  const graceInput = prompt('OT Grace Minutes after Shift End (default 30, 0–120):', String(getOtGraceMinutes(site)));
+  if (graceInput === null) return;
+  const clampedGrace = Math.max(0, Math.min(120, parseInt(graceInput, 10) || 30));
+
+  const halfDayInput = prompt('Half-Day Threshold in minutes (default 240 = 4h, 30–720):', String(getHalfDayMinutes(site)));
+  if (halfDayInput === null) return;
+  const clampedHalfDay = Math.max(30, Math.min(720, parseInt(halfDayInput, 10) || 240));
+
   const flexInput = prompt(
     'Early/Late Clock-In Window in minutes (Max 60 = 1 hour):',
     String(getFlexWindowMinutes(site))
@@ -1412,6 +1828,9 @@ async function editLocation(id) {
       shift_start: shiftStart.trim(),
       shift_end: shiftEnd.trim(),
       auto_clock_out: autoClockOut.trim(),
+      auto_clock_out_next_day: nextDayBool,
+      ot_grace_minutes: clampedGrace,
+      half_day_minutes: clampedHalfDay,
       flex_minutes: clampedFlex
     })
     .eq('id', id);
@@ -1533,6 +1952,10 @@ function formatTime12Lower(isoStr) {
     .toLowerCase();
 }
 
+function minutesToExcelDayFraction(mins) {
+  return Math.max(0, Number(mins || 0)) / 1440;
+}
+
 async function gatherReportData() {
   const todayStr = getISTDateString();
   const startDate = document.getElementById('exportStartDate')?.value || `${todayStr.slice(0, 7)}-01`;
@@ -1546,14 +1969,14 @@ async function gatherReportData() {
   const [{ data: staff }, { data: logs }, { data: holidays }, { data: sites }] = await Promise.all([
     db
       .from('employees')
-      .select('id, emp_code, full_name, assigned_location_id, locations(name, shift_end, auto_clock_out)')
+      .select('id, emp_code, full_name, assigned_location_id, locations(name, shift_end, auto_clock_out, auto_clock_out_next_day, ot_grace_minutes, half_day_minutes)')
       .eq('role', 'employee')
       .eq('is_active', true)
       .order('emp_code', { ascending: true }),
     db
       .from('attendance_logs')
       .select(
-        'employee_id, location_id, work_date, status, clock_in, clock_out, total_minutes, selfie_url, out_selfie_url, employees(emp_code, full_name), locations(name, shift_end, auto_clock_out)'
+        'employee_id, location_id, work_date, status, clock_in, clock_out, total_minutes, selfie_url, out_selfie_url, employees(emp_code, full_name), locations(name, shift_end, auto_clock_out, auto_clock_out_next_day, ot_grace_minutes, half_day_minutes)'
       )
       .gte('work_date', startDate)
       .lte('work_date', endDate)
@@ -1564,25 +1987,24 @@ async function gatherReportData() {
       .gte('holiday_date', startDate)
       .lte('holiday_date', endDate)
       .order('holiday_date', { ascending: true }),
-    db.from('locations').select('id, name, shift_start, shift_end, auto_clock_out').order('name', { ascending: true })
+    db
+      .from('locations')
+      .select('id, name, shift_start, shift_end, auto_clock_out, auto_clock_out_next_day, ot_grace_minutes, half_day_minutes')
+      .order('name', { ascending: true })
   ]);
 
   const allDates = enumerateDateRange(startDate, endDate);
   const holidayMap = new Map((holidays || []).map(h => [h.holiday_date, h.title]));
   const sundayDates = allDates.filter(d => isSundayDateStr(d));
-  const restOrHolidaySet = new Set([...holidayMap.keys(), ...sundayDates]);
-  const workingDates = allDates.filter(d => !restOrHolidaySet.has(d));
 
   return {
     startDate,
     endDate,
     todayStr,
     allDates,
-    workingDatesCount: workingDates.length,
     sundayCount: sundayDates.length,
     holidayCount: (holidays || []).length,
     holidayMap,
-    restOrHolidaySet,
     staff: staff || [],
     logs: logs || [],
     holidays: holidays || [],
@@ -1590,7 +2012,10 @@ async function gatherReportData() {
   };
 }
 
-function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Sites') {
+function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Sites', options = {}) {
+  const forCsv = Boolean(options.forCsv);
+  const otNumFmt = '[h]"h":mm"m"';
+
   const scopedStaff = siteFilterId
     ? data.staff.filter(e => e.assigned_location_id === siteFilterId)
     : data.staff;
@@ -1609,8 +2034,11 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
       ? scopedStaff
       : [{ id: 'none', emp_code: '-', full_name: 'No Staff Assigned' }];
 
-  const totalCols = 2 + displayStaff.length * 2;
+  const colsPerEmp = 3;
+  const hasSiteTotalCol = displayStaff.length > 1 || displayStaff[0]?.id !== 'none';
+  const totalCols = 2 + displayStaff.length * colsPerEmp + (hasSiteTotalCol ? 1 : 0);
   const lastColIdx = totalCols - 1;
+  const siteTotalColIdx = hasSiteTotalCol ? lastColIdx : null;
   const splitColIdx = Math.max(2, Math.floor(totalCols / 2));
 
   const thinBorder = {
@@ -1669,6 +2097,12 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
       alignment: { horizontal: 'center', vertical: 'center' },
       border: medNavyBorder
     },
+    subHeaderOT: {
+      font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: '1D4ED8' } },
+      fill: { fgColor: { rgb: 'BFDBFE' } },
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: medNavyBorder
+    },
     dateCell: {
       font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: '1E293B' } },
       fill: { fgColor: { rgb: 'F8FAFC' } },
@@ -1693,11 +2127,12 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
       alignment: { horizontal: 'center', vertical: 'center' },
       border: thinBorder
     },
-    postShiftOtCell: {
+    otCell: {
       font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: '1D4ED8' } },
       fill: { fgColor: { rgb: 'EFF6FF' } },
       alignment: { horizontal: 'center', vertical: 'center' },
-      border: thinBorder
+      border: thinBorder,
+      numFmt: otNumFmt
     },
     absentCell: {
       font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: 'DC2626' } },
@@ -1715,12 +2150,6 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
       font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: '1E293B' } },
       fill: { fgColor: { rgb: 'F1F5F9' } },
       alignment: { horizontal: 'left', vertical: 'center' },
-      border: thinBorder
-    },
-    summaryValNeutral: {
-      font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: '0F172A' } },
-      fill: { fgColor: { rgb: 'F8FAFC' } },
-      alignment: { horizontal: 'center', vertical: 'center' },
       border: thinBorder
     },
     summaryValPresent: {
@@ -1741,23 +2170,19 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
       alignment: { horizontal: 'center', vertical: 'center' },
       border: thinBorder
     },
-    summaryValOT: {
-      font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: '1D4ED8' } },
-      fill: { fgColor: { rgb: 'EFF6FF' } },
-      alignment: { horizontal: 'center', vertical: 'center' },
-      border: thinBorder
-    },
     summaryValTotalOT: {
       font: { name: 'Calibri', sz: 11, bold: true, color: { rgb: 'FFFFFF' } },
       fill: { fgColor: { rgb: '1E3A8A' } },
       alignment: { horizontal: 'center', vertical: 'center' },
-      border: thinBorder
+      border: thinBorder,
+      numFmt: otNumFmt
     }
   };
 
   const aoa = [];
   const merges = [];
   const rowHeights = [];
+  const formulaCells = new Map();
 
   // ROW 0: Title Banner
   const r0 = new Array(totalCols).fill('');
@@ -1779,10 +2204,14 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
   // ROW 2: Employee Name Header
   const r2 = new Array(totalCols).fill('');
   displayStaff.forEach((emp, idx) => {
-    const c1 = 2 + idx * 2;
-    r2[c1] = 'Member';
-    r2[c1 + 1] = emp.emp_code !== '-' ? `${emp.full_name} (${emp.emp_code})` : emp.full_name;
+    const cStart = 2 + idx * colsPerEmp;
+    r2[cStart] = 'Member';
+    r2[cStart + 1] = emp.emp_code !== '-' ? `${emp.full_name} (${emp.emp_code})` : emp.full_name;
+    merges.push({ s: { r: 2, c: cStart + 1 }, e: { r: 2, c: cStart + 2 } });
   });
+  if (hasSiteTotalCol) {
+    r2[siteTotalColIdx] = 'TOTAL';
+  }
   aoa.push(r2);
   merges.push({ s: { r: 2, c: 0 }, e: { r: 2, c: 1 } });
   rowHeights.push({ hpt: 26 });
@@ -1790,28 +2219,28 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
   // ROW 3: Column Subheaders
   const r3 = ['DATE', 'DAY'];
   displayStaff.forEach(() => {
-    r3.push('FIRST IN', 'LAST OUT');
+    r3.push('FIRST IN', 'LAST OUT', 'OT');
   });
+  if (hasSiteTotalCol) {
+    r3.push('SUMMARY');
+  }
   aoa.push(r3);
   rowHeights.push({ hpt: 22 });
 
+  const dataStartRow = 4;
   const stats = {};
   displayStaff.forEach(emp => {
     stats[emp.id] = {
-      presentDays: 0,
+      fullDays: 0,
+      halfDays: 0,
       absentDays: 0,
-      sundayWorkedDays: 0,
-      holidayWorkedDays: 0,
-      regularMins: 0,
-      postShiftOtMins: 0,
-      sundayOtMins: 0,
-      holidayOtMins: 0
+      totalOtMins: 0,
+      totalWorkedMins: 0
     };
   });
 
   const rowMeta = ['title', 'meta', 'empHeader', 'subHeader'];
 
-  // Every date in range uses the regular row layout (no full-row banner)
   data.allDates.forEach(dateStr => {
     const isSunday = isSundayDateStr(dateStr);
     const holidayTitle = data.holidayMap.get(dateStr) || null;
@@ -1826,52 +2255,62 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
 
     const row = [formatDisplayDateDDMMYYYY(dateStr), dayLabel];
     const cellFlags = ['date', 'day'];
+    const rIdx = aoa.length;
 
-    displayStaff.forEach(emp => {
+    displayStaff.forEach((emp, empIdx) => {
       const log = logLookup.get(`${emp.id}_${dateStr}`);
       const st = stats[emp.id];
+      const otColIdx = 2 + empIdx * colsPerEmp + 2;
 
       if (log) {
-        const split = splitRegularAndOvertimeMinutes(log, isSunday || isHoliday);
-        st.regularMins += split.regularMins;
-        st.postShiftOtMins += split.postShiftOtMins;
+        const isSunOrHol = isSunday || isHoliday;
+        const dayOtMins = log.clock_out ? computeDayOvertimeMinutes(log, isSunOrHol) : 0;
+        const workedMins = log.clock_out ? Math.max(0, log.total_minutes || 0) : 0;
 
-        if (isHoliday) {
-          st.holidayWorkedDays += 1;
-          st.holidayOtMins += split.overtimeMins;
-        } else if (isSunday) {
-          st.sundayWorkedDays += 1;
-          st.sundayOtMins += split.overtimeMins;
-        } else {
-          st.presentDays += 1;
+        st.totalOtMins += dayOtMins;
+        st.totalWorkedMins += workedMins;
+        if (!isSunOrHol) {
+          if (log.clock_out && isHalfDayWorked(log, false)) st.halfDays += 1;
+          else st.fullDays += 1;
         }
 
         const inText = formatTime12Lower(log.clock_in);
         const outText = log.clock_out ? formatTime12Lower(log.clock_out) : 'Active';
-        row.push(inText, outText);
+        const frac = minutesToExcelDayFraction(dayOtMins);
+        const otCellValue = forCsv ? formatDurationHHMM(dayOtMins) : frac;
 
-        const flag = split.postShiftOtMins > 0 ? 'postShiftOt' : 'worked';
-        cellFlags.push(flag, flag);
+        row.push(inText, outText, otCellValue);
+        if (!forCsv) {
+          formulaCells.set(`${rIdx}_${otColIdx}`, { v: frac, numFmt: otNumFmt });
+        }
+        cellFlags.push('time', 'time', 'ot');
       } else if (isHoliday) {
-        row.push('Holiday', 'Holiday');
-        cellFlags.push('mark', 'mark');
+        row.push('Holiday', 'Holiday', '-');
+        cellFlags.push('mark', 'mark', 'mark');
       } else if (isSunday) {
-        row.push('Sunday', 'Sunday');
-        cellFlags.push('mark', 'mark');
+        row.push('Sunday', 'Sunday', '-');
+        cellFlags.push('mark', 'mark', 'mark');
       } else if (isFutureDate || emp.id === 'none') {
-        row.push('-', '-');
-        cellFlags.push('future', 'future');
+        row.push('-', '-', '-');
+        cellFlags.push('future', 'future', 'future');
       } else {
         st.absentDays += 1;
-        row.push('L', 'L');
-        cellFlags.push('absent', 'absent');
+        row.push('Leave', 'Leave', '-');
+        cellFlags.push('absent', 'absent', 'mark');
       }
     });
+
+    if (hasSiteTotalCol) {
+      row.push('');
+      cellFlags.push('day');
+    }
 
     aoa.push(row);
     rowHeights.push({ hpt: 20 });
     rowMeta.push({ type: 'dataRow', cellFlags });
   });
+
+  const dataEndRow = aoa.length - 1;
 
   // Blank separator row before summary block
   aoa.push(new Array(totalCols).fill(''));
@@ -1879,55 +2318,117 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
   rowMeta.push('spacer');
 
   const sumHdrRow = new Array(totalCols).fill('');
-  sumHdrRow[0] = `ATTENDANCE & OVERTIME SUMMARY (${siteLabel.toUpperCase()})`;
+  sumHdrRow[0] = `ATTENDANCE & TOTAL OT SUMMARY (${siteLabel.toUpperCase()})`;
   const sumHdrIdx = aoa.length;
   aoa.push(sumHdrRow);
   merges.push({ s: { r: sumHdrIdx, c: 0 }, e: { r: sumHdrIdx, c: lastColIdx } });
   rowHeights.push({ hpt: 24 });
   rowMeta.push('summaryHeader');
 
-  function addSummaryMetricRow(label, styleKey, valueFn) {
+  function addSummaryMetricRow(label, styleKey, valueFn, formulaFn = null, siteTotalFn = null) {
     const r = new Array(totalCols).fill('');
     r[0] = label;
     const rIdx = aoa.length;
     merges.push({ s: { r: rIdx, c: 0 }, e: { r: rIdx, c: 1 } });
 
     displayStaff.forEach((emp, idx) => {
-      const c1 = 2 + idx * 2;
-      r[c1] = valueFn(stats[emp.id], emp);
-      merges.push({ s: { r: rIdx, c: c1 }, e: { r: rIdx, c: c1 + 1 } });
+      const cStart = 2 + idx * colsPerEmp;
+      const val = valueFn(stats[emp.id], emp, idx);
+      r[cStart] = val;
+      merges.push({ s: { r: rIdx, c: cStart }, e: { r: rIdx, c: cStart + colsPerEmp - 1 } });
+
+      if (formulaFn) {
+        const fInfo = formulaFn(stats[emp.id], emp, idx);
+        if (fInfo) {
+          formulaCells.set(`${rIdx}_${cStart}`, {
+            f: fInfo.f,
+            v: fInfo.v,
+            numFmt: fInfo.numFmt || otNumFmt
+          });
+        }
+      }
     });
+
+    if (hasSiteTotalCol && siteTotalFn) {
+      const totalVal = siteTotalFn(stats, displayStaff);
+      r[siteTotalColIdx] = totalVal;
+      if (!forCsv && styleKey === 'summaryValTotalOT') {
+        formulaCells.set(`${rIdx}_${siteTotalColIdx}`, {
+          v: totalVal,
+          numFmt: otNumFmt
+        });
+      }
+    }
 
     aoa.push(r);
     rowHeights.push({ hpt: 22 });
     rowMeta.push({ type: 'summaryRow', styleKey });
   }
 
-  addSummaryMetricRow('Total Working Days (Excl. Sundays & Holidays)', 'summaryValNeutral', () => data.workingDatesCount);
-  addSummaryMetricRow('Total Present Days (Regular)', 'summaryValPresent', st => st.presentDays);
-  addSummaryMetricRow('Absent Days (L)', 'summaryValAbsent', st => st.absentDays);
-  addSummaryMetricRow('Sundays in Period', 'summaryValHoliday', () => data.sundayCount);
-  addSummaryMetricRow('Holidays in Period', 'summaryValHoliday', () => data.holidayCount);
-  addSummaryMetricRow('Sunday / Holiday Worked Days (OT)', 'summaryValOT', st => st.sundayWorkedDays + st.holidayWorkedDays);
-  addSummaryMetricRow('Post-Shift Overtime (Separate)', 'summaryValOT', st => formatDurationHHMM(st.postShiftOtMins));
-  addSummaryMetricRow('Sunday Overtime (Separate)', 'summaryValOT', st => formatDurationHHMM(st.sundayOtMins));
-  addSummaryMetricRow('Holiday Overtime (Separate)', 'summaryValOT', st => formatDurationHHMM(st.holidayOtMins));
-  addSummaryMetricRow('TOTAL OVERTIME (All OT Combined)', 'summaryValTotalOT', st =>
-    formatDurationHHMM(st.postShiftOtMins + st.sundayOtMins + st.holidayOtMins)
+  addSummaryMetricRow(
+    'Total Present Days',
+    'summaryValPresent',
+    st => st.fullDays + st.halfDays * 0.5,
+    null,
+    stMap => Object.values(stMap).reduce((acc, s) => acc + s.fullDays + s.halfDays * 0.5, 0)
   );
-  addSummaryMetricRow('Total Regular Hours Worked', 'summaryValNeutral', st => formatDurationHHMM(st.regularMins));
-  addSummaryMetricRow('GRAND TOTAL WORKED (Regular + All OT)', 'summaryValPresent', st =>
-    formatDurationHHMM(st.regularMins + st.postShiftOtMins + st.sundayOtMins + st.holidayOtMins)
+  addSummaryMetricRow(
+    'Leave Days',
+    'summaryValAbsent',
+    st => st.absentDays,
+    null,
+    stMap => Object.values(stMap).reduce((acc, s) => acc + s.absentDays, 0)
+  );
+  addSummaryMetricRow('Sundays', 'summaryValHoliday', () => data.sundayCount, null, () => data.sundayCount);
+  addSummaryMetricRow('Holidays', 'summaryValHoliday', () => data.holidayCount, null, () => data.holidayCount);
+  addSummaryMetricRow(
+    'Total OT',
+    'summaryValTotalOT',
+    st => (forCsv ? formatDurationHHMM(st.totalOtMins) : minutesToExcelDayFraction(st.totalOtMins)),
+    forCsv
+      ? null
+      : (st, _emp, idx) => {
+          const otColIdx = 2 + idx * colsPerEmp + 2;
+          const colLetter = XLSX.utils.encode_col(otColIdx);
+          const r1Excel = dataStartRow + 1;
+          const r2Excel = dataEndRow + 1;
+          return {
+            f: `SUM(${colLetter}${r1Excel}:${colLetter}${r2Excel})`,
+            v: minutesToExcelDayFraction(st.totalOtMins),
+            numFmt: otNumFmt
+          };
+        },
+    stMap => {
+      const sumOt = Object.values(stMap).reduce((acc, s) => acc + (s.totalOtMins || 0), 0);
+      return forCsv ? formatDurationHHMM(sumOt) : minutesToExcelDayFraction(sumOt);
+    }
+  );
+  addSummaryMetricRow(
+    'Total Worked Hours',
+    'summaryValPresent',
+    st => formatDurationHHMM(st.totalWorkedMins),
+    null,
+    stMap => formatDurationHHMM(Object.values(stMap).reduce((acc, s) => acc + (s.totalWorkedMins || 0), 0))
   );
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!merges'] = merges;
   ws['!rows'] = rowHeights;
 
+  ws['!views'] = [{ state: 'frozen', xSplit: 2, ySplit: 4, topLeftCell: 'C5', activeCell: 'C5' }];
+  ws['!pageSetup'] = {
+    orientation: 'landscape',
+    paperSize: 9,
+    fitToWidth: 1,
+    fitToHeight: 0
+  };
+  ws['!sheetViews'] = [{ showGridLines: true }];
+
   const cols = [{ wch: 14 }, { wch: 22 }];
   displayStaff.forEach(() => {
-    cols.push({ wch: 13 }, { wch: 15 });
+    cols.push({ wch: 13 }, { wch: 15 }, { wch: 11 });
   });
+  if (hasSiteTotalCol) cols.push({ wch: 15 });
   ws['!cols'] = cols;
 
   for (let r = 0; r < aoa.length; r++) {
@@ -1938,15 +2439,32 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
       const addr = XLSX.utils.encode_cell({ r, c });
       if (!ws[addr]) ws[addr] = { t: 's', v: '' };
 
+      const fCell = formulaCells.get(`${r}_${c}`);
+      if (fCell) {
+        ws[addr].t = 'n';
+        ws[addr].v = fCell.v;
+        if (fCell.f) ws[addr].f = fCell.f;
+        if (fCell.numFmt) ws[addr].z = fCell.numFmt;
+      }
+
       if (meta === 'title') {
         ws[addr].s = c < splitColIdx ? styles.titleLeft : styles.titleRight;
       } else if (meta === 'meta') {
         ws[addr].s = c === 0 ? styles.metaLabel : styles.metaValue;
       } else if (meta === 'empHeader') {
         if (c < 2) ws[addr].s = styles.metaLabel;
-        else ws[addr].s = c % 2 === 0 ? styles.memberTag : styles.empHeader;
+        else if (hasSiteTotalCol && c === siteTotalColIdx) ws[addr].s = styles.empHeader;
+        else {
+          const offset = (c - 2) % colsPerEmp;
+          ws[addr].s = offset === 0 ? styles.memberTag : styles.empHeader;
+        }
       } else if (meta === 'subHeader') {
-        ws[addr].s = styles.subHeader;
+        if (c < 2) ws[addr].s = styles.subHeader;
+        else if (hasSiteTotalCol && c === siteTotalColIdx) ws[addr].s = styles.subHeaderOT;
+        else {
+          const offset = (c - 2) % colsPerEmp;
+          ws[addr].s = offset === 2 ? styles.subHeaderOT : styles.subHeader;
+        }
       } else if (meta === 'summaryHeader') {
         ws[addr].s = styles.summarySectionTitle;
       } else if (meta && meta.type === 'summaryRow') {
@@ -1957,13 +2475,114 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
         else if (flag === 'day') ws[addr].s = styles.dayCell;
         else if (flag === 'mark') ws[addr].s = styles.markCell;
         else if (flag === 'absent') ws[addr].s = styles.absentCell;
-        else if (flag === 'postShiftOt') ws[addr].s = styles.postShiftOtCell;
+        else if (flag === 'ot') ws[addr].s = styles.otCell;
         else ws[addr].s = styles.timeCell;
       }
     }
   }
 
   return { ws, aoa };
+}
+
+function buildEmployeePayrollSummarySheet(data) {
+  const otNumFmt = '[h]"h":mm"m"';
+  const headers = [
+    'Emp Code',
+    'Employee Name',
+    'Assigned Site',
+    'Full Days',
+    'Half Days',
+    'Total Present Days',
+    'Leave Days',
+    'Sundays',
+    'Holidays',
+    'Total OT',
+    'Total Worked Hours'
+  ];
+
+  const logLookup = new Map();
+  data.logs.forEach(l => {
+    logLookup.set(`${l.employee_id}_${l.work_date}`, l);
+  });
+
+  const rows = [
+    [`Payroll Summary — Ks Electro Solutions (${data.startDate} to ${data.endDate})`],
+    headers
+  ];
+  const otFormulaRows = [];
+
+  data.staff.forEach(emp => {
+    let fullDays = 0;
+    let halfDays = 0;
+    let leaveDays = 0;
+    let totalOtMins = 0;
+    let totalWorkedMins = 0;
+
+    data.allDates.forEach(dateStr => {
+      const isSunday = isSundayDateStr(dateStr);
+      const isHoliday = data.holidayMap.has(dateStr);
+      const isFuture = dateStr > data.todayStr;
+      const log = logLookup.get(`${emp.id}_${dateStr}`);
+
+      if (log) {
+        const isSunOrHol = isSunday || isHoliday;
+        totalOtMins += log.clock_out ? computeDayOvertimeMinutes(log, isSunOrHol) : 0;
+        totalWorkedMins += log.clock_out ? Math.max(0, log.total_minutes || 0) : 0;
+        if (!isSunOrHol) {
+          if (log.clock_out && isHalfDayWorked(log, false)) halfDays += 1;
+          else fullDays += 1;
+        }
+      } else if (!isSunday && !isHoliday && !isFuture) {
+        leaveDays += 1;
+      }
+    });
+
+    const presentDays = fullDays + halfDays * 0.5;
+    const rowIdx = rows.length;
+    rows.push([
+      emp.emp_code,
+      emp.full_name,
+      emp.locations?.name || 'Unassigned',
+      fullDays,
+      halfDays,
+      presentDays,
+      leaveDays,
+      data.sundayCount,
+      data.holidayCount,
+      minutesToExcelDayFraction(totalOtMins),
+      formatDurationHHMM(totalWorkedMins)
+    ]);
+    otFormulaRows.push({ rowIdx, otFrac: minutesToExcelDayFraction(totalOtMins) });
+  });
+
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } }];
+  ws['!views'] = [{ state: 'frozen', xSplit: 2, ySplit: 2, topLeftCell: 'C3', activeCell: 'C3' }];
+  ws['!pageSetup'] = { orientation: 'landscape', paperSize: 9, fitToWidth: 1, fitToHeight: 0 };
+  ws['!cols'] = [
+    { wch: 12 },
+    { wch: 24 },
+    { wch: 20 },
+    { wch: 11 },
+    { wch: 11 },
+    { wch: 18 },
+    { wch: 12 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 14 },
+    { wch: 18 }
+  ];
+
+  otFormulaRows.forEach(({ rowIdx, otFrac }) => {
+    const cellAddr = XLSX.utils.encode_cell({ r: rowIdx, c: 9 });
+    if (ws[cellAddr]) {
+      ws[cellAddr].t = 'n';
+      ws[cellAddr].v = otFrac;
+      ws[cellAddr].z = otNumFmt;
+    }
+  });
+
+  return ws;
 }
 
 async function exportSiteWorkbook() {
@@ -1980,7 +2599,10 @@ async function exportSiteWorkbook() {
   const master = buildStyledMatrixSheet(data, null, 'All Sites');
   XLSX.utils.book_append_sheet(wb, master.ws, 'All Sites');
 
-  const usedNames = new Set(['All Sites']);
+  const payrollSummary = buildEmployeePayrollSummarySheet(data);
+  XLSX.utils.book_append_sheet(wb, payrollSummary, 'Payroll Summary');
+
+  const usedNames = new Set(['All Sites', 'Payroll Summary']);
   data.sites.forEach(site => {
     let sheetName =
       String(site.name || 'Site')
@@ -2010,13 +2632,13 @@ async function exportCSV() {
   if (!data) return;
 
   const lines = [];
-  const master = buildStyledMatrixSheet(data, null, 'All Sites');
+  const master = buildStyledMatrixSheet(data, null, 'All Sites', { forCsv: true });
   master.aoa.forEach(r => lines.push(r.map(csvCell).join(',')));
 
   data.sites.forEach(site => {
     lines.push('');
     lines.push('');
-    const siteSheet = buildStyledMatrixSheet(data, site.id, site.name);
+    const siteSheet = buildStyledMatrixSheet(data, site.id, site.name, { forCsv: true });
     siteSheet.aoa.forEach(r => lines.push(r.map(csvCell).join(',')));
   });
 
