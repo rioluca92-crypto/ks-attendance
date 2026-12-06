@@ -534,6 +534,10 @@ async function changeOwnPin() {
   msgEl.innerText = 'PIN updated.';
 }
 
+function changeSupervisorPin() {
+  changeOwnPin();
+}
+
 window.onload = () => {
   updateOfflineQueueBadge();
   const saved = localStorage.getItem('ks_user');
@@ -597,29 +601,82 @@ function validatePunchGeofence(punchType = 'IN') {
   return { ok: true, distanceMeters: Math.round(dist), allowedRadius: allowed };
 }
 
+function attachMapTileLayer(mapInstance) {
+  const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap'
+  });
+
+  const cartoLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+    maxZoom: 19,
+    subdomains: 'abcd',
+    attribution: '&copy; CARTO'
+  });
+
+  let tileErrors = 0;
+  let switchedToFallback = false;
+
+  osmLayer.on('tileerror', () => {
+    tileErrors += 1;
+    if (!switchedToFallback && tileErrors >= 3) {
+      switchedToFallback = true;
+      mapInstance.removeLayer(osmLayer);
+      cartoLayer.addTo(mapInstance);
+      mapInstance.invalidateSize();
+    }
+  });
+
+  osmLayer.on('load', () => mapInstance.invalidateSize());
+  cartoLayer.on('load', () => mapInstance.invalidateSize());
+
+  osmLayer.addTo(mapInstance);
+}
+
+function forceMapResize(mapInstance) {
+  if (!mapInstance) return;
+  requestAnimationFrame(() => mapInstance.invalidateSize());
+  setTimeout(() => mapInstance.invalidateSize(), 150);
+  setTimeout(() => mapInstance.invalidateSize(), 500);
+}
+
+function getDefaultMapCenter() {
+  const lat = Number(currentLocation?.latitude) || Number(liveCoords?.latitude) || 26.483;
+  const lng = Number(currentLocation?.longitude) || Number(liveCoords?.longitude) || 90.560;
+  return [lat, lng];
+}
+
+// === EMPLOYEE MAP ===
 function initEmployeeMap() {
   const el = document.getElementById('uiEmpMap');
   if (!el || typeof L === 'undefined') return;
-  const lat = currentLocation?.latitude || 26.48;
-  const lng = currentLocation?.longitude || 90.56;
+
+  const [lat, lng] = getDefaultMapCenter();
 
   if (!empMap) {
-    empMap = L.map('uiEmpMap', { zoomControl: false }).setView([lat, lng], 16);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(empMap);
+    empMap = L.map('uiEmpMap', {
+      zoomControl: false,
+      preferCanvas: true
+    }).setView([lat, lng], 16);
+    attachMapTileLayer(empMap);
   } else {
     empMap.setView([lat, lng], 16);
   }
 
-  if (empSiteCircle) empMap.removeLayer(empSiteCircle);
-  if (currentLocation?.latitude && currentLocation?.longitude) {
-    empSiteCircle = L.circle([currentLocation.latitude, currentLocation.longitude], {
-      radius: currentLocation.radius_meters || 150,
-      color: '#06b6d4',
+  if (empSiteCircle) {
+    empMap.removeLayer(empSiteCircle);
+    empSiteCircle = null;
+  }
+
+  if (currentLocation?.latitude != null && currentLocation?.longitude != null) {
+    empSiteCircle = L.circle([Number(currentLocation.latitude), Number(currentLocation.longitude)], {
+      radius: Number(currentLocation.radius_meters) || 150,
+      color: '#22d3ee',
       fillColor: '#06b6d4',
-      fillOpacity: 0.16
+      fillOpacity: 0.18
     }).addTo(empMap);
   }
-  setTimeout(() => empMap?.invalidateSize(), 150);
+
+  forceMapResize(empMap);
 }
 
 function updateEmployeeGeofenceCard(latitude, longitude, accuracy) {
@@ -629,9 +686,14 @@ function updateEmployeeGeofenceCard(latitude, longitude, accuracy) {
   const inBtn = document.getElementById('uiEmpClockInBtn');
   const outBtn = document.getElementById('uiEmpClockOutBtn');
 
+  if (!empMap && document.getElementById('uiEmpMap')) {
+    initEmployeeMap();
+  }
+
   if (empMap && typeof L !== 'undefined') {
+    const pos = [Number(latitude), Number(longitude)];
     if (!empUserMarker) {
-      empUserMarker = L.circleMarker([latitude, longitude], {
+      empUserMarker = L.circleMarker(pos, {
         radius: 8,
         color: '#ffffff',
         weight: 2,
@@ -639,9 +701,10 @@ function updateEmployeeGeofenceCard(latitude, longitude, accuracy) {
         fillOpacity: 1
       }).addTo(empMap);
     } else {
-      empUserMarker.setLatLng([latitude, longitude]);
+      empUserMarker.setLatLng(pos);
     }
-    empMap.panTo([latitude, longitude]);
+    empMap.panTo(pos);
+    empMap.invalidateSize();
   }
 
   if (!currentLocation) {
@@ -657,8 +720,10 @@ function updateEmployeeGeofenceCard(latitude, longitude, accuracy) {
   }
 
   if (siteEl) siteEl.innerText = currentLocation.name;
-  const dist = Math.round(haversineMeters(latitude, longitude, currentLocation.latitude, currentLocation.longitude));
-  const allowed = Number(currentLocation.radius_meters || 150);
+  const dist = Math.round(
+    haversineMeters(latitude, longitude, Number(currentLocation.latitude), Number(currentLocation.longitude))
+  );
+  const allowed = Number(currentLocation.radius_meters) || 150;
   const inside = dist <= allowed;
 
   if (inBtn) inBtn.disabled = !inside;
@@ -674,38 +739,52 @@ function updateEmployeeGeofenceCard(latitude, longitude, accuracy) {
   }
 }
 
+// === SUPERVISOR MAP ===
 function initSupervisorMap() {
   const el = document.getElementById('uiSupMap');
   if (!el || typeof L === 'undefined') return;
-  const lat = currentLocation?.latitude || 26.48;
-  const lng = currentLocation?.longitude || 90.56;
+
+  const [lat, lng] = getDefaultMapCenter();
 
   if (!supMap) {
-    supMap = L.map('uiSupMap', { zoomControl: false }).setView([lat, lng], 16);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(supMap);
+    supMap = L.map('uiSupMap', {
+      zoomControl: false,
+      preferCanvas: true
+    }).setView([lat, lng], 16);
+    attachMapTileLayer(supMap);
   } else {
     supMap.setView([lat, lng], 16);
   }
 
-  if (supSiteCircle) supMap.removeLayer(supSiteCircle);
-  if (currentLocation?.latitude && currentLocation?.longitude) {
-    supSiteCircle = L.circle([currentLocation.latitude, currentLocation.longitude], {
-      radius: currentLocation.radius_meters || 150,
+  if (supSiteCircle) {
+    supMap.removeLayer(supSiteCircle);
+    supSiteCircle = null;
+  }
+
+  if (currentLocation?.latitude != null && currentLocation?.longitude != null) {
+    supSiteCircle = L.circle([Number(currentLocation.latitude), Number(currentLocation.longitude)], {
+      radius: Number(currentLocation.radius_meters) || 150,
       color: '#f59e0b',
       fillColor: '#f59e0b',
-      fillOpacity: 0.16
+      fillOpacity: 0.18
     }).addTo(supMap);
   }
-  setTimeout(() => supMap?.invalidateSize(), 150);
+
+  forceMapResize(supMap);
 }
 
 function updateSupervisorGeofenceCard(latitude, longitude, accuracy) {
   const badgeEl = document.getElementById('uiSupZoneBadge');
   const detailEl = document.getElementById('uiSupGeoDetail');
 
+  if (!supMap && document.getElementById('uiSupMap')) {
+    initSupervisorMap();
+  }
+
   if (supMap && typeof L !== 'undefined') {
+    const pos = [Number(latitude), Number(longitude)];
     if (!supUserMarker) {
-      supUserMarker = L.circleMarker([latitude, longitude], {
+      supUserMarker = L.circleMarker(pos, {
         radius: 8,
         color: '#ffffff',
         weight: 2,
@@ -713,9 +792,10 @@ function updateSupervisorGeofenceCard(latitude, longitude, accuracy) {
         fillOpacity: 1
       }).addTo(supMap);
     } else {
-      supUserMarker.setLatLng([latitude, longitude]);
+      supUserMarker.setLatLng(pos);
     }
-    supMap.panTo([latitude, longitude]);
+    supMap.panTo(pos);
+    supMap.invalidateSize();
   }
 
   if (!currentLocation || currentLocation.latitude == null || currentLocation.longitude == null) {
@@ -727,8 +807,10 @@ function updateSupervisorGeofenceCard(latitude, longitude, accuracy) {
     return;
   }
 
-  const dist = Math.round(haversineMeters(latitude, longitude, currentLocation.latitude, currentLocation.longitude));
-  const allowed = Number(currentLocation.radius_meters || 150);
+  const dist = Math.round(
+    haversineMeters(latitude, longitude, Number(currentLocation.latitude), Number(currentLocation.longitude))
+  );
+  const allowed = Number(currentLocation.radius_meters) || 150;
   const inside = dist <= allowed;
 
   if (badgeEl) {
@@ -842,6 +924,7 @@ function closeEmpPanels() {
     if (el) el.classList.add('hidden');
   });
   setEmpNavActive('clock');
+  forceMapResize(empMap);
 }
 
 function cancelSelfieDrawer() {
@@ -1256,7 +1339,7 @@ function setSupervisorSection(secId) {
 
   if (secId === 'uiSupLandingSec') {
     initSupervisorMap();
-    setTimeout(() => supMap?.invalidateSize(), 150);
+    forceMapResize(supMap);
   }
 }
 
@@ -2456,7 +2539,6 @@ async function gatherReportData() {
 
 function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Sites', options = {}) {
   const forCsv = Boolean(options.forCsv);
-  const otNumFmt = '[h]"h":mm"m"';
   const scopedStaff = siteFilterId ? data.staff.filter(e => e.assigned_location_id === siteFilterId) : data.staff;
   const scopedLogs = siteFilterId ? data.logs.filter(l => l.location_id === siteFilterId) : data.logs;
   const siteHolidayMap = buildHolidayMapForSite(data.holidays || [], siteFilterId);
