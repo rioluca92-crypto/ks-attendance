@@ -3,8 +3,6 @@ const SUPABASE_URL = 'https://uqrzeslpnuylhtntbkrq.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_B9di6WIsE9MWG8x2k7ndrg_L8kPztze';
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-
 let currentUser = null;
 let currentLocation = null;
 let liveCoords = null;
