@@ -12,7 +12,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen font-sans antialiased">
 
@@ -241,7 +241,7 @@
               <option value="Present">Present</option>
               <option value="Late">Late</option>
               <option value="Half Day">Half Day</option>
-              <option value="Overtime">Overtime (Rest/Holiday)</option>
+              <option value="Overtime">Overtime (Sunday/Holiday)</option>
             </select>
           </div>
         </div>
@@ -328,10 +328,10 @@
         <div id="logsList" class="space-y-2"></div>
       </div>
 
-      <!-- TAB 2: LOCATIONS & SHIFTS -->
+      <!-- TAB 2: LOCATIONS, SHIFTS & AUTO CLOCK-OUT -->
       <div id="tabSites" class="admin-tab hidden space-y-4">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
-          <h3 class="text-sm font-bold text-white">Add Work Location & Duty Shift</h3>
+          <h3 class="text-sm font-bold text-white">Add Work Location, Shift & Auto Clock-Out</h3>
           <input id="siteName" type="text" placeholder="Site Name (e.g. NBQ Workshop)" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs" />
 
           <div class="grid grid-cols-2 gap-2">
@@ -344,32 +344,36 @@
 
           <div class="grid grid-cols-2 gap-2">
             <div>
-              <label class="block text-[11px] text-slate-400 mb-1">Duty Start (IST)</label>
+              <label class="block text-[11px] text-slate-400 mb-1">Shift Start (24h IST)</label>
               <input id="siteStart" type="time" value="09:00" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs" />
             </div>
             <div>
-              <label class="block text-[11px] text-slate-400 mb-1">Auto Clock-Out (IST)</label>
-              <input id="siteEnd" type="time" value="18:00" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs" />
+              <label class="block text-[11px] text-slate-400 mb-1">Shift End / OT Starts (24h)</label>
+              <input id="siteEnd" type="time" value="17:00" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs" />
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-2">
+          <div class="grid grid-cols-3 gap-2">
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Auto Clock-Out (24h)</label>
+              <input id="siteAutoOut" type="time" value="20:00" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs" />
+            </div>
             <div>
               <label class="block text-[11px] text-slate-400 mb-1">Radius (meters)</label>
               <input id="siteRadius" type="number" value="150" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs" />
             </div>
             <div>
-              <label class="block text-[11px] text-slate-400 mb-1">Early/Late In Limit</label>
+              <label class="block text-[11px] text-slate-400 mb-1">Early/Late In</label>
               <select id="siteFlexMinutes" class="w-full bg-slate-800 border border-slate-700 rounded-xl p-2.5 text-xs text-slate-200">
-                <option value="60" selected>Max ±1 Hour (60m)</option>
-                <option value="30">±30 Minutes</option>
-                <option value="15">±15 Minutes</option>
+                <option value="60" selected>Max ±1h (60m)</option>
+                <option value="30">±30m</option>
+                <option value="15">±15m</option>
               </select>
             </div>
           </div>
 
           <button onclick="addLocation()" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-2.5 rounded-xl text-xs">
-            Save Location & Shift
+            Save Location, Shift & Auto Clock-Out
           </button>
         </div>
 
