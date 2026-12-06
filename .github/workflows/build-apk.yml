@@ -33,4 +33,33 @@ jobs:
           mkdir -p "$SDK_DIR/cmdline-tools"
           curl -sSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdtools.zip
           unzip -q /tmp/cmdtools.zip -d /tmp/cmdtools-extracted
-          cp -r /
+          cp -r /tmp/cmdtools-extracted/cmdline-tools "$SDK_DIR/tools"
+          mv /tmp/cmdtools-extracted/cmdline-tools "$SDK_DIR/cmdline-tools/latest"
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-35" "build-tools;35.0.0" > /dev/null 2>&1 || true
+          mkdir -p ~/.bubblewrap
+          cat << EOF > ~/.bubblewrap/config.json
+          {
+            "jdkPath": "$JAVA_HOME",
+            "androidSdkPath": "$SDK_DIR"
+          }
+          EOF
+
+      - name: Decode signing keystore
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | tr -d '[:space:]' | base64 -d > android.keystore
+
+      - name: Generate Android project and build signed APK
+        env:
+          BUBBLEWRAP_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          BUBBLEWRAP_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          npx -y @bubblewrap/cli update --manifest=./twa-manifest.json --skipPwaValidation
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          npx -y @bubblewrap/cli build --skipPwaValidation
+
+      - name: Upload signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ks-attendance-signed-apk
+          path: app-release-signed.apk
