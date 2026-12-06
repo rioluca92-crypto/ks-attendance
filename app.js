@@ -21,6 +21,7 @@ let mediaStream = null;
 let gpsReadings = [];
 let pendingPunchType = null;
 let adminTodayLogsCache = [];
+let adminSitesCache = [];
 
 let empMap = null;
 let empUserMarker = null;
@@ -140,6 +141,29 @@ function computeAutoClockOutMs(workDateStr, loc) {
     (loc?.shift_start && autoOutTime.slice(0, 5) < loc.shift_start.slice(0, 5));
   const targetDate = useNextDay ? addDaysDateStr(workDateStr, 1) : workDateStr;
   return new Date(buildISTTimestamp(targetDate, autoOutTime)).getTime();
+}
+
+// === SITE-SPECIFIC & GLOBAL HOLIDAY HELPERS ===
+function doesHolidayApplyToSite(holiday, siteId = null) {
+  if (!holiday) return false;
+  const holSiteId = holiday.location_id || null;
+  if (!holSiteId) return true; // Global holiday applies to all sites
+  if (!siteId) return true; // Aggregate/all-sites view includes site holidays
+  return String(holSiteId) === String(siteId);
+}
+
+function buildHolidayMapForSite(holidays = [], siteId = null) {
+  const map = new Map();
+  (holidays || []).forEach(h => {
+    if (!doesHolidayApplyToSite(h, siteId)) return;
+    const prev = map.get(h.holiday_date);
+    if (!prev) {
+      map.set(h.holiday_date, h.title);
+    } else if (siteId && h.location_id && String(h.location_id) === String(siteId)) {
+      map.set(h.holiday_date, h.title); // Prefer site-specific title when matching site
+    }
+  });
+  return map;
 }
 
 // Validates Clock In within ±1 hour (or configured window capped at 60m) of shift_start
@@ -779,7 +803,7 @@ function refreshGPS() {
   );
 }
 
-// === EMPLOYEE DRAWERS, CUSTOM DATE HISTORY, SELF-EXPORT & LIVE SELFIE ===
+// === EMPLOYEE DRAWERS, CUSTOM DATE HISTORY, STYLED PDF & XLSX EXPORT & LIVE SELFIE ===
 function toggleEmpDrawer(id) {
   const target = document.getElementById(id);
   const willOpen = target?.classList.contains('hidden');
@@ -820,6 +844,7 @@ async function openHistoryDrawer(initDates = true) {
   labelEl.innerText = `Range: ${formatDisplayDateDDMMYYYY(rangeStart)} – ${formatDisplayDateDDMMYYYY(rangeEnd)}`;
   listEl.innerHTML = '<p class="text-slate-400">Loading attendance...</p>';
 
+  const siteId = currentUser.assigned_location_id || null;
   const [{ data: logs }, { data: holidays }] = await Promise.all([
     db
       .from('attendance_logs')
@@ -831,7 +856,7 @@ async function openHistoryDrawer(initDates = true) {
     db.from('holidays').select('*').gte('holiday_date', rangeStart).lte('holiday_date', rangeEnd)
   ]);
 
-  const holMap = new Map((holidays || []).map(h => [h.holiday_date, h.title]));
+  const holMap = buildHolidayMapForSite(holidays || [], siteId);
   const logMap = new Map((logs || []).map(l => [l.work_date, l]));
 
   const allDates = enumerateDateRange(rangeStart, rangeEnd).reverse();
@@ -865,17 +890,9 @@ async function openHistoryDrawer(initDates = true) {
     .join('');
 }
 
-async function exportMyAttendanceReport() {
-  if (!currentUser) return;
-
+async function buildEmployeeRangeRows(startDate, endDate) {
   const today = getISTDateString();
-  const startDate = document.getElementById('empExportStart')?.value || `${today.slice(0, 7)}-01`;
-  const endDate = document.getElementById('empExportEnd')?.value || today;
-
-  if (startDate > endDate) {
-    showPunchToast('❌ From Date cannot be after To Date.');
-    return;
-  }
+  const siteId = currentUser.assigned_location_id || null;
 
   const [{ data: logs }, { data: holidays }] = await Promise.all([
     db
@@ -889,22 +906,18 @@ async function exportMyAttendanceReport() {
   ]);
 
   const dates = enumerateDateRange(startDate, endDate);
-  const holMap = new Map((holidays || []).map(h => [h.holiday_date, h.title]));
+  const holMap = buildHolidayMapForSite(holidays || [], siteId);
   const logMap = new Map((logs || []).map(l => [l.work_date, l]));
 
   let fullDays = 0;
   let halfDays = 0;
   let leaveDays = 0;
   let sundayCount = 0;
-  let holidayCount = (holidays || []).length;
+  let holidayCount = 0;
   let totalOtMins = 0;
   let totalWorkedMins = 0;
 
-  const rows = [
-    [`MY ATTENDANCE SHEET — ${currentUser.full_name} (${currentUser.emp_code})`],
-    [`Site: ${currentLocation?.name || 'Unassigned'}  |  Period: ${startDate} to ${endDate}`],
-    ['Date', 'Day / Type', 'Status', 'First In', 'Last Out', 'Worked', 'OT']
-  ];
+  const entries = [];
 
   dates.forEach(d => {
     const isSun = isSundayDateStr(d);
@@ -912,6 +925,7 @@ async function exportMyAttendanceReport() {
     const isHol = Boolean(holTitle);
     const isFuture = d > today;
     if (isSun) sundayCount += 1;
+    if (isHol) holidayCount += 1;
 
     const dayLabel = isHol ? `Holiday (${holTitle})` : isSun ? 'Sunday' : getWeekdayName(d);
     const log = logMap.get(d);
@@ -923,7 +937,7 @@ async function exportMyAttendanceReport() {
       totalWorkedMins += worked;
       totalOtMins += ot;
 
-      let dayStatus = log.status || 'Present';
+      let dayStatus = 'Present';
       if (!isSunOrHol) {
         if (log.clock_out && isHalfDayWorked(log, false)) {
           halfDays += 1;
@@ -932,36 +946,331 @@ async function exportMyAttendanceReport() {
           fullDays += 1;
           dayStatus = 'Present';
         }
+      } else {
+        dayStatus = log.status || 'Overtime';
       }
 
-      rows.push([
-        formatDisplayDateDDMMYYYY(d),
+      entries.push({
+        dateStr: formatDisplayDateDDMMYYYY(d),
         dayLabel,
-        dayStatus,
-        formatTime12Lower(log.clock_in),
-        log.clock_out ? formatTime12Lower(log.clock_out) : 'Active',
-        formatDurationHHMM(worked),
-        formatDurationHHMM(ot)
-      ]);
+        status: dayStatus,
+        kind: dayStatus === 'Half Day' ? 'half' : 'present',
+        firstIn: formatTime12Lower(log.clock_in),
+        lastOut: log.clock_out ? formatTime12Lower(log.clock_out) : 'Active',
+        workedStr: formatDurationHHMM(worked),
+        otStr: formatDurationHHMM(ot)
+      });
     } else if (isHol) {
-      rows.push([formatDisplayDateDDMMYYYY(d), dayLabel, 'Holiday', '-', '-', '00h:00m', '00h:00m']);
+      entries.push({
+        dateStr: formatDisplayDateDDMMYYYY(d),
+        dayLabel,
+        status: 'Holiday',
+        kind: 'holiday',
+        firstIn: '-',
+        lastOut: '-',
+        workedStr: '00h:00m',
+        otStr: '00h:00m'
+      });
     } else if (isSun) {
-      rows.push([formatDisplayDateDDMMYYYY(d), dayLabel, 'Sunday', '-', '-', '00h:00m', '00h:00m']);
+      entries.push({
+        dateStr: formatDisplayDateDDMMYYYY(d),
+        dayLabel,
+        status: 'Sunday',
+        kind: 'sunday',
+        firstIn: '-',
+        lastOut: '-',
+        workedStr: '00h:00m',
+        otStr: '00h:00m'
+      });
     } else if (!isFuture) {
       leaveDays += 1;
-      rows.push([formatDisplayDateDDMMYYYY(d), dayLabel, 'Leave', '-', '-', '00h:00m', '00h:00m']);
+      entries.push({
+        dateStr: formatDisplayDateDDMMYYYY(d),
+        dayLabel,
+        status: 'Leave',
+        kind: 'leave',
+        firstIn: '-',
+        lastOut: '-',
+        workedStr: '00h:00m',
+        otStr: '00h:00m'
+      });
     }
   });
 
-  const presentScore = fullDays + halfDays * 0.5;
+  return {
+    entries,
+    fullDays,
+    halfDays,
+    presentScore: fullDays + halfDays * 0.5,
+    leaveDays,
+    sundayCount,
+    holidayCount,
+    totalOtStr: formatDurationHHMM(totalOtMins),
+    totalWorkedStr: formatDurationHHMM(totalWorkedMins)
+  };
+}
+
+async function exportMyAttendancePDF() {
+  if (!currentUser) return;
+
+  const today = getISTDateString();
+  const startDate = document.getElementById('empExportStart')?.value || `${today.slice(0, 7)}-01`;
+  const endDate = document.getElementById('empExportEnd')?.value || today;
+
+  if (startDate > endDate) {
+    showPunchToast('❌ From Date cannot be after To Date.');
+    return;
+  }
+
+  const report = await buildEmployeeRangeRows(startDate, endDate);
+  const siteName = currentLocation?.name || 'Unassigned';
+
+  const statusBadgeStyle = kind => {
+    if (kind === 'present') {
+      return 'background:#dcfce7;color:#166534;border:1px solid #86efac;';
+    }
+    if (kind === 'half') {
+      return 'background:#fef9c3;color:#854d0e;border:1px solid #fde047;';
+    }
+    if (kind === 'leave') {
+      return 'background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;';
+    }
+    if (kind === 'holiday') {
+      return 'background:#ffedd5;color:#9a3412;border:1px solid #fdba74;';
+    }
+    return 'background:#e0e7ff;color:#3730a3;border:1px solid #a5b4fc;';
+  };
+
+  const rowBgStyle = (kind, idx) => {
+    if (kind === 'leave') return 'background:#fff5f5;';
+    if (kind === 'holiday') return 'background:#fffaf0;';
+    if (kind === 'sunday') return 'background:#f5f7ff;';
+    return idx % 2 === 1 ? 'background:#f8fafc;' : 'background:#ffffff;';
+  };
+
+  const tableRowsHtml = report.entries
+    .map(
+      (r, i) => `
+      <tr style="${rowBgStyle(r.kind, i)}">
+        <td class="col-date">${r.dateStr}</td>
+        <td class="col-day">${r.dayLabel}</td>
+        <td class="col-status"><span class="badge" style="${statusBadgeStyle(r.kind)}">${r.status}</span></td>
+        <td class="col-time">${r.firstIn}</td>
+        <td class="col-time">${r.lastOut}</td>
+        <td class="col-dur">${r.workedStr}</td>
+        <td class="col-ot">${r.otStr}</td>
+      </tr>
+    `
+    )
+    .join('');
+
+  const htmlDoc = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Attendance Sheet - ${currentUser.full_name} (${currentUser.emp_code})</title>
+<style>
+  @page { size: A4 landscape; margin: 12mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    margin: 0;
+    padding: 16px;
+    color: #0f172a;
+    background: #ffffff;
+    font-size: 11px;
+  }
+  .banner {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
+    color: #ffffff;
+    padding: 14px 18px;
+    border-radius: 10px;
+    border: 1px solid #1e3a8a;
+    margin-bottom: 12px;
+  }
+  .banner h1 { margin: 0; font-size: 17px; letter-spacing: 0.4px; }
+  .banner p { margin: 3px 0 0; font-size: 11px; color: #cbd5e1; }
+  .meta-box {
+    text-align: right;
+    background: rgba(255,255,255,0.12);
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.2);
+    font-size: 11px;
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .kpi {
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 8px 10px;
+    background: #f8fafc;
+  }
+  .kpi .lbl { font-size: 10px; text-transform: uppercase; color: #475569; font-weight: 700; }
+  .kpi .val { font-size: 14px; font-weight: 800; margin-top: 2px; color: #0f172a; }
+  .kpi.green .val { color: #15803d; }
+  .kpi.red .val { color: #b91c1c; }
+  .kpi.amber .val { color: #b45309; }
+  .kpi.blue .val { color: #1d4ed8; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    border: 1.5px solid #334155;
+  }
+  th {
+    background: #1e293b;
+    color: #ffffff;
+    font-weight: 700;
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    padding: 8px 8px;
+    border: 1px solid #475569;
+  }
+  td {
+    padding: 6.5px 8px;
+    border: 1px solid #cbd5e1;
+    font-size: 10.5px;
+    vertical-align: middle;
+  }
+  .col-date { width: 12%; text-align: center; font-weight: 700; }
+  .col-day { width: 22%; text-align: left; font-weight: 600; }
+  .col-status { width: 15%; text-align: center; }
+  .col-time { width: 12.5%; text-align: center; }
+  .col-dur { width: 13%; text-align: center; font-weight: 600; }
+  .col-ot { width: 13%; text-align: center; font-weight: 700; color: #1d4ed8; background: #eff6ff; }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 9.5px;
+    font-weight: 700;
+  }
+  .total-row td {
+    background: #e2e8f0 !important;
+    font-weight: 800;
+    border-top: 2px solid #0f172a;
+    border-bottom: 2px solid #0f172a;
+    color: #0f172a;
+  }
+  .footer-note {
+    margin-top: 8px;
+    font-size: 10px;
+    color: #64748b;
+    display: flex;
+    justify-content: space-between;
+  }
+  @media print {
+    body { padding: 0; }
+  }
+</style>
+</head>
+<body>
+  <div class="banner">
+    <div>
+      <h1>EMPLOYEE ATTENDANCE SHEET</h1>
+      <p>KS Electro Solutions • Site: <b>${siteName}</b></p>
+    </div>
+    <div class="meta-box">
+      <div><b>${currentUser.full_name}</b> (${currentUser.emp_code})</div>
+      <div>Period: ${formatDisplayDateDDMMYYYY(startDate)} – ${formatDisplayDateDDMMYYYY(endDate)}</div>
+    </div>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi green"><div class="lbl">Present Days</div><div class="val">${report.presentScore} <span style="font-size:10px;font-weight:600;color:#475569;">(${report.fullDays}F / ${report.halfDays}H)</span></div></div>
+    <div class="kpi red"><div class="lbl">Leave Days</div><div class="val">${report.leaveDays}</div></div>
+    <div class="kpi amber"><div class="lbl">Sundays / Holidays</div><div class="val">${report.sundayCount} Sun / ${report.holidayCount} Hol</div></div>
+    <div class="kpi"><div class="lbl">Total Worked</div><div class="val">${report.totalWorkedStr}</div></div>
+    <div class="kpi blue"><div class="lbl">Total Overtime</div><div class="val">${report.totalOtStr}</div></div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th class="col-date">Date</th>
+        <th class="col-day">Day / Holiday</th>
+        <th class="col-status">Status</th>
+        <th class="col-time">First In</th>
+        <th class="col-time">Last Out</th>
+        <th class="col-dur">Worked</th>
+        <th class="col-ot">OT</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${tableRowsHtml}
+      <tr class="total-row">
+        <td colspan="3" style="text-align:left;">TOTAL SUMMARY (${report.presentScore} Present • ${report.leaveDays} Leave)</td>
+        <td style="text-align:center;">—</td>
+        <td style="text-align:center;">—</td>
+        <td style="text-align:center;">${report.totalWorkedStr}</td>
+        <td style="text-align:center;color:#1d4ed8;">${report.totalOtStr}</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="footer-note">
+    <span>Generated on ${formatDisplayDateDDMMYYYY(today)} • IST</span>
+    <span>Use "Save as PDF" in the print dialog to download your PDF</span>
+  </div>
+
+  <script>
+    window.onload = function() {
+      setTimeout(function() { window.print(); }, 200);
+    };
+  <\/script>
+</body>
+</html>`;
+
+  const printWin = window.open('', '_blank');
+  if (!printWin) {
+    showPunchToast('❌ Pop-up blocked. Allow pop-ups to download/save your PDF sheet.');
+    return;
+  }
+  printWin.document.open();
+  printWin.document.write(htmlDoc);
+  printWin.document.close();
+}
+
+async function exportMyAttendanceReport() {
+  if (!currentUser) return;
+
+  const today = getISTDateString();
+  const startDate = document.getElementById('empExportStart')?.value || `${today.slice(0, 7)}-01`;
+  const endDate = document.getElementById('empExportEnd')?.value || today;
+
+  if (startDate > endDate) {
+    showPunchToast('❌ From Date cannot be after To Date.');
+    return;
+  }
+
+  const report = await buildEmployeeRangeRows(startDate, endDate);
+
+  const rows = [
+    [`MY ATTENDANCE SHEET — ${currentUser.full_name} (${currentUser.emp_code})`],
+    [`Site: ${currentLocation?.name || 'Unassigned'}  |  Period: ${startDate} to ${endDate}`],
+    ['Date', 'Day / Type', 'Status', 'First In', 'Last Out', 'Worked', 'OT']
+  ];
+
+  report.entries.forEach(r => {
+    rows.push([r.dateStr, r.dayLabel, r.status, r.firstIn, r.lastOut, r.workedStr, r.otStr]);
+  });
+
   rows.push([]);
   rows.push(['SUMMARY']);
-  rows.push(['Total Present Days', presentScore]);
-  rows.push(['Full Days / Half Days', `${fullDays} Full / ${halfDays} Half`]);
-  rows.push(['Leave Days', leaveDays]);
-  rows.push(['Sundays / Holidays', `${sundayCount} Sun / ${holidayCount} Hol`]);
-  rows.push(['Total Worked Hours', formatDurationHHMM(totalWorkedMins)]);
-  rows.push(['Total OT', formatDurationHHMM(totalOtMins)]);
+  rows.push(['Total Present Days', report.presentScore]);
+  rows.push(['Full Days / Half Days', `${report.fullDays} Full / ${report.halfDays} Half`]);
+  rows.push(['Leave Days', report.leaveDays]);
+  rows.push(['Sundays / Holidays', `${report.sundayCount} Sun / ${report.holidayCount} Hol`]);
+  rows.push(['Total Worked Hours', report.totalWorkedStr]);
+  rows.push(['Total OT', report.totalOtStr]);
 
   if (typeof XLSX === 'undefined') {
     const csv = '\uFEFF' + rows.map(r => r.map(csvCell).join(',')).join('\r\n');
@@ -991,7 +1300,7 @@ async function exportMyAttendanceReport() {
   ];
   XLSX.utils.book_append_sheet(wb, ws, 'My Attendance');
   XLSX.writeFile(wb, `My_Attendance_${currentUser.emp_code}_${startDate}_to_${endDate}.xlsx`);
-  showPunchToast(`✅ Downloaded attendance sheet (${startDate} to ${endDate}).`);
+  showPunchToast(`✅ Downloaded Excel attendance sheet (${startDate} to ${endDate}).`);
 }
 
 function openSelfieDrawer(punchType) {
@@ -1104,6 +1413,7 @@ function captureSelfie() {
 // === EMPLOYEE DASHBOARD & GEOFENCE-LOCKED PUNCH ===
 async function loadEmployeeDashboard() {
   const today = getISTDateString();
+  const siteId = currentUser.assigned_location_id || null;
   document.getElementById('empName').innerText = `${currentUser.full_name} (${currentUser.emp_code})`;
   document.getElementById('empNameShort').innerText = `${currentUser.full_name} (${currentUser.emp_code})`;
 
@@ -1117,8 +1427,8 @@ async function loadEmployeeDashboard() {
   initEmployeeMap();
   refreshGPS();
 
-  const [{ data: holToday }, { data: log }, { data: lastOutLog }] = await Promise.all([
-    db.from('holidays').select('*').eq('holiday_date', today).maybeSingle(),
+  const [{ data: holTodayRows }, { data: log }, { data: lastOutLog }] = await Promise.all([
+    db.from('holidays').select('*').eq('holiday_date', today),
     db.from('attendance_logs').select('*').eq('employee_id', currentUser.id).eq('work_date', today).maybeSingle(),
     db
       .from('attendance_logs')
@@ -1130,10 +1440,11 @@ async function loadEmployeeDashboard() {
       .maybeSingle()
   ]);
 
+  const holTodayTitle = buildHolidayMapForSite(holTodayRows || [], siteId).get(today) || null;
   const isRestDay = isSundayDateStr(today);
   const dayPill = document.getElementById('dayTypePill');
-  if (holToday) {
-    dayPill.innerText = `Holiday (${holToday.title})`;
+  if (holTodayTitle) {
+    dayPill.innerText = `Holiday (${holTodayTitle})`;
     dayPill.classList.remove('hidden');
   } else if (isRestDay) {
     dayPill.innerText = 'Sunday';
@@ -1188,10 +1499,10 @@ async function loadEmployeeDashboard() {
   const monthStart = today.slice(0, 7) + '-01';
   const [{ data: monthLogs }, { data: monthHolidays }] = await Promise.all([
     db.from('attendance_logs').select('*').eq('employee_id', currentUser.id).gte('work_date', monthStart),
-    db.from('holidays').select('holiday_date').gte('holiday_date', monthStart)
+    db.from('holidays').select('*').gte('holiday_date', monthStart)
   ]);
 
-  const holidaySet = new Set((monthHolidays || []).map(h => h.holiday_date));
+  const holidayMap = buildHolidayMapForSite(monthHolidays || [], siteId);
 
   if (monthLogs) {
     let totalMins = 0;
@@ -1200,7 +1511,7 @@ async function loadEmployeeDashboard() {
 
     monthLogs.forEach(l => {
       totalMins += l.total_minutes || 0;
-      const isSunOrHol = isSundayDateStr(l.work_date) || holidaySet.has(l.work_date);
+      const isSunOrHol = isSundayDateStr(l.work_date) || holidayMap.has(l.work_date);
       totalOtMins += computeDayOvertimeMinutes(l, isSunOrHol);
       if (!isSunOrHol && l.clock_out && isHalfDayWorked(l, false)) {
         presentScore += 0.5;
@@ -1265,6 +1576,7 @@ async function handlePunch(type) {
   const today = getISTDateString();
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
+  const siteId = currentUser.assigned_location_id || null;
 
   if (!navigator.onLine) {
     const offlineCanvas = document.getElementById('compressCanvas');
@@ -1301,8 +1613,8 @@ async function handlePunch(type) {
   }
 
   if (type === 'IN') {
-    const [{ data: holToday }, { data: existing }] = await Promise.all([
-      db.from('holidays').select('title').eq('holiday_date', today).maybeSingle(),
+    const [{ data: holTodayRows }, { data: existing }] = await Promise.all([
+      db.from('holidays').select('*').eq('holiday_date', today),
       db.from('attendance_logs').select('id').eq('employee_id', currentUser.id).eq('work_date', today).maybeSingle()
     ]);
 
@@ -1312,9 +1624,10 @@ async function handlePunch(type) {
       return;
     }
 
+    const holTodayTitle = buildHolidayMapForSite(holTodayRows || [], siteId).get(today) || null;
     let status = 'Present';
-    if (holToday) {
-      status = `Overtime (Holiday: ${holToday.title})`;
+    if (holTodayTitle) {
+      status = `Overtime (Holiday: ${holTodayTitle})`;
     } else if (isSundayDateStr(today)) {
       status = 'Overtime (Sunday)';
     } else {
@@ -1609,7 +1922,7 @@ function closeSelfieModal() {
   document.getElementById('selfieModalImg').src = '';
 }
 
-// === ADMIN DASHBOARD, ADD/EDIT/REMOVE ENTRIES, FILTERS & FORCE CLOCK-OUT ===
+// === ADMIN DASHBOARD, ADD/EDIT/REMOVE ENTRIES, SITE HOLIDAYS & FORCE CLOCK-OUT ===
 function switchTab(tabId) {
   document.querySelectorAll('.admin-tab').forEach(el => el.classList.add('hidden'));
   document.getElementById(tabId).classList.remove('hidden');
@@ -1862,7 +2175,10 @@ async function loadAdminDashboard() {
     db.from('holidays').select('*').order('holiday_date', { ascending: true })
   ]);
 
-  const isHolidayToday = holidays?.some(h => h.holiday_date === today);
+  adminSitesCache = sites || [];
+  const siteNameById = new Map(adminSitesCache.map(s => [s.id, s.name]));
+
+  const isHolidayToday = (holidays || []).some(h => h.holiday_date === today && !h.location_id);
   const isSundayToday = isSundayDateStr(today);
   const totalStaff = staff?.length || 0;
   const presentCount = logs?.length || 0;
@@ -1876,7 +2192,7 @@ async function loadAdminDashboard() {
   const dayBadge = document.getElementById('adminDayBadge');
   if (dayBadge) {
     dayBadge.innerText = isHolidayToday
-      ? 'Holiday (Everyday OT)'
+      ? 'Global Holiday Today'
       : isSundayToday
       ? 'Sunday (Everyday OT)'
       : 'Regular Working Day';
@@ -1901,6 +2217,15 @@ async function loadAdminDashboard() {
       '<option value="">All Sites</option>' +
       (sites || []).map(s => `<option value="${s.id}">${s.name}</option>`).join('');
     siteFilterEl.value = prevSite;
+  }
+
+  const holSiteSelect = document.getElementById('holSiteSelect');
+  if (holSiteSelect) {
+    const prevHolSite = holSiteSelect.value;
+    holSiteSelect.innerHTML =
+      '<option value="">All Sites (Global Holiday)</option>' +
+      (sites || []).map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+    holSiteSelect.value = prevHolSite;
   }
 
   adminTodayLogsCache = logs || [];
@@ -1960,12 +2285,15 @@ async function loadAdminDashboard() {
     .join('');
 
   document.getElementById('holidayList').innerHTML = (holidays || [])
-    .map(
-      h => `
+    .map(h => {
+      const scopeLabel = h.location_id
+        ? `Site: ${siteNameById.get(h.location_id) || 'Specific Site'}`
+        : 'All Sites (Global)';
+      return `
     <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between items-center gap-2">
       <div>
-        <p class="font-medium">${h.title}</p>
-        <p class="text-amber-400">${h.holiday_date}</p>
+        <p class="font-medium text-white">${h.title}</p>
+        <p class="text-amber-400">${h.holiday_date} • <span class="text-blue-300 font-semibold">${scopeLabel}</span></p>
       </div>
       <div class="flex gap-1.5 shrink-0">
         <button onclick="editHoliday('${h.id}')" class="bg-blue-600/20 text-blue-400 border border-blue-500/40 px-2.5 py-1 rounded-lg font-medium">
@@ -1976,8 +2304,8 @@ async function loadAdminDashboard() {
         </button>
       </div>
     </div>
-  `
-    )
+  `;
+    })
     .join('');
 }
 
@@ -2104,10 +2432,22 @@ async function addEmployee() {
 }
 
 async function addHoliday() {
-  await db.from('holidays').insert({
-    holiday_date: document.getElementById('holDate').value,
-    title: document.getElementById('holTitle').value
+  const holidayDate = document.getElementById('holDate').value;
+  const title = document.getElementById('holTitle').value.trim();
+  const locationId = document.getElementById('holSiteSelect')?.value || null;
+
+  if (!holidayDate || !title) {
+    return alert('Please enter both holiday name and date.');
+  }
+
+  const { error } = await db.from('holidays').insert({
+    holiday_date: holidayDate,
+    title,
+    location_id: locationId
   });
+  if (error) return alert('Error saving holiday: ' + error.message);
+
+  document.getElementById('holTitle').value = '';
   loadAdminDashboard();
 }
 
@@ -2225,11 +2565,34 @@ async function editHoliday(id) {
   const holidayDate = prompt('Holiday Date (YYYY-MM-DD):', hol.holiday_date);
   if (holidayDate === null) return;
 
+  const siteListText = adminSitesCache.map(s => `${s.name} (${s.id})`).join('\n');
+  const currentSiteLabel = hol.location_id
+    ? adminSitesCache.find(s => s.id === hol.location_id)?.name || hol.location_id
+    : 'ALL';
+  const siteChoice = prompt(
+    `Site Scope — type ALL for all sites, or exact Site Name:\n${adminSitesCache.map(s => s.name).join(', ')}`,
+    currentSiteLabel
+  );
+  if (siteChoice === null) return;
+
+  let nextLocationId = null;
+  const trimmedChoice = siteChoice.trim();
+  if (trimmedChoice && trimmedChoice.toUpperCase() !== 'ALL') {
+    const matchedSite = adminSitesCache.find(
+      s => s.name.toLowerCase() === trimmedChoice.toLowerCase() || s.id === trimmedChoice
+    );
+    if (!matchedSite) {
+      return alert(`Site "${trimmedChoice}" not found. Type ALL or an exact site name.`);
+    }
+    nextLocationId = matchedSite.id;
+  }
+
   const { error } = await db
     .from('holidays')
     .update({
       title: title.trim() || hol.title,
-      holiday_date: holidayDate.trim() || hol.holiday_date
+      holiday_date: holidayDate.trim() || hol.holiday_date,
+      location_id: nextLocationId
     })
     .eq('id', id);
 
@@ -2325,7 +2688,7 @@ async function gatherReportData() {
       .order('work_date', { ascending: true }),
     db
       .from('holidays')
-      .select('holiday_date, title')
+      .select('*')
       .gte('holiday_date', startDate)
       .lte('holiday_date', endDate)
       .order('holiday_date', { ascending: true }),
@@ -2336,7 +2699,7 @@ async function gatherReportData() {
   ]);
 
   const allDates = enumerateDateRange(startDate, endDate);
-  const holidayMap = new Map((holidays || []).map(h => [h.holiday_date, h.title]));
+  const holidayMap = buildHolidayMapForSite(holidays || [], null);
   const sundayDates = allDates.filter(d => isSundayDateStr(d));
 
   return {
@@ -2365,6 +2728,9 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
   const scopedLogs = siteFilterId
     ? data.logs.filter(l => l.location_id === siteFilterId)
     : data.logs;
+
+  const siteHolidayMap = buildHolidayMapForSite(data.holidays || [], siteFilterId);
+  const siteHolidayCount = siteHolidayMap.size;
 
   const logLookup = new Map();
   scopedLogs.forEach(l => {
@@ -2577,7 +2943,7 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
 
   data.allDates.forEach(dateStr => {
     const isSunday = isSundayDateStr(dateStr);
-    const holidayTitle = data.holidayMap.get(dateStr) || null;
+    const holidayTitle = siteHolidayMap.get(dateStr) || null;
     const isHoliday = Boolean(holidayTitle);
     const isFutureDate = dateStr > data.todayStr;
 
@@ -2592,12 +2958,18 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
     const rIdx = aoa.length;
 
     displayStaff.forEach((emp, empIdx) => {
+      const empHolMap = !siteFilterId && emp.assigned_location_id
+        ? buildHolidayMapForSite(data.holidays || [], emp.assigned_location_id)
+        : siteHolidayMap;
+      const empHolTitle = empHolMap.get(dateStr) || null;
+      const empIsHol = Boolean(empHolTitle);
+
       const log = logLookup.get(`${emp.id}_${dateStr}`);
       const st = stats[emp.id];
       const otColIdx = 2 + empIdx * colsPerEmp + 2;
 
       if (log) {
-        const isSunOrHol = isSunday || isHoliday;
+        const isSunOrHol = isSunday || empIsHol;
         const dayOtMins = log.clock_out ? computeDayOvertimeMinutes(log, isSunOrHol) : 0;
         const workedMins = log.clock_out ? Math.max(0, log.total_minutes || 0) : 0;
 
@@ -2618,7 +2990,7 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
           formulaCells.set(`${rIdx}_${otColIdx}`, { v: frac, numFmt: otNumFmt });
         }
         cellFlags.push('time', 'time', 'ot');
-      } else if (isHoliday) {
+      } else if (empIsHol) {
         row.push('Holiday', 'Holiday', '-');
         cellFlags.push('mark', 'mark', 'mark');
       } else if (isSunday) {
@@ -2710,7 +3082,26 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
     stMap => Object.values(stMap).reduce((acc, s) => acc + s.absentDays, 0)
   );
   addSummaryMetricRow('Sundays', 'summaryValHoliday', () => data.sundayCount, null, () => data.sundayCount);
-  addSummaryMetricRow('Holidays', 'summaryValHoliday', () => data.holidayCount, null, () => data.holidayCount);
+  addSummaryMetricRow(
+    'Holidays',
+    'summaryValHoliday',
+    (_st, emp) => {
+      if (!siteFilterId && emp.assigned_location_id) {
+        return buildHolidayMapForSite(data.holidays || [], emp.assigned_location_id).size;
+      }
+      return siteHolidayCount;
+    },
+    null,
+    (_stMap, staffList) => {
+      if (!siteFilterId) {
+        return staffList.reduce(
+          (acc, emp) => acc + (emp.id === 'none' ? 0 : buildHolidayMapForSite(data.holidays || [], emp.assigned_location_id).size),
+          0
+        );
+      }
+      return siteHolidayCount;
+    }
+  );
   addSummaryMetricRow(
     'Total OT',
     'summaryValTotalOT',
@@ -2952,6 +3343,9 @@ function buildEmployeePayrollSummarySheet(data) {
   let sumWorkedMins = 0;
 
   data.staff.forEach(emp => {
+    const empHolMap = buildHolidayMapForSite(data.holidays || [], emp.assigned_location_id || null);
+    const empHolCount = empHolMap.size;
+
     let fullDays = 0;
     let halfDays = 0;
     let leaveDays = 0;
@@ -2960,7 +3354,7 @@ function buildEmployeePayrollSummarySheet(data) {
 
     data.allDates.forEach(dateStr => {
       const isSunday = isSundayDateStr(dateStr);
-      const isHoliday = data.holidayMap.has(dateStr);
+      const isHoliday = empHolMap.has(dateStr);
       const isFuture = dateStr > data.todayStr;
       const log = logLookup.get(`${emp.id}_${dateStr}`);
 
@@ -2983,7 +3377,7 @@ function buildEmployeePayrollSummarySheet(data) {
     sumPresent += presentDays;
     sumLeave += leaveDays;
     sumSundays += data.sundayCount;
-    sumHolidays += data.holidayCount;
+    sumHolidays += empHolCount;
     sumOtMins += totalOtMins;
     sumWorkedMins += totalWorkedMins;
 
@@ -2996,7 +3390,7 @@ function buildEmployeePayrollSummarySheet(data) {
       presentDays,
       leaveDays,
       data.sundayCount,
-      data.holidayCount,
+      empHolCount,
       minutesToExcelDayFraction(totalOtMins),
       formatDurationHHMM(totalWorkedMins)
     ]);
