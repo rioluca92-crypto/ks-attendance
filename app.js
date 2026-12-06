@@ -3,6 +3,9 @@ const SUPABASE_URL = 'https://uqrzeslpnuylhtntbkrq.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_B9di6WIsE9MWG8x2k7ndrg_L8kPztze';
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
+const IST_TZ = 'Asia/Kolkata';
+const MAX_EARLY_LATE_MINS = 60; // Strict maximum: 1 hour early or late clock-in
+
 // Register PWA Service Worker
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js');
@@ -14,22 +17,217 @@ let liveCoords = null;
 let capturedBlob = null;
 let mediaStream = null;
 let gpsReadings = [];
+let pendingPunchType = null;
 
-// Live Header Clock
+let empMap = null;
+let empUserMarker = null;
+let empSiteCircle = null;
+
+// === IST TIMEZONE, 12-HOUR CLOCK & DURATION HELPERS ===
+function getISTDateString(dateObj = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: IST_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(dateObj);
+  const y = parts.find(p => p.type === 'year').value;
+  const m = parts.find(p => p.type === 'month').value;
+  const d = parts.find(p => p.type === 'day').value;
+  return `${y}-${m}-${d}`;
+}
+
+function formatISTTime12(isoOrDate) {
+  if (!isoOrDate) return '--';
+  const d = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
+  if (Number.isNaN(d.getTime())) return '--';
+  return d.toLocaleTimeString('en-IN', {
+    timeZone: IST_TZ,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  }).toUpperCase();
+}
+
+function formatShiftTime12(hhmm) {
+  if (!hhmm) return '--';
+  const [hStr, mStr] = hhmm.split(':');
+  let h = parseInt(hStr, 10);
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return `${String(h).padStart(2, '0')}:${mStr} ${ampm}`;
+}
+
+function formatDurationHHMM(totalMinutes) {
+  const mins = Math.max(0, Math.round(totalMinutes || 0));
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return `${String(h).padStart(2, '0')}h:${String(m).padStart(2, '0')}m`;
+}
+
+function isSundayDateStr(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  return dt.getUTCDay() === 0;
+}
+
+function buildISTTimestamp(dateStr, hhmmss) {
+  const cleanTime = hhmmss.length === 5 ? `${hhmmss}:00` : hhmmss;
+  return new Date(`${dateStr}T${cleanTime}+05:30`).toISOString();
+}
+
+function extractIST_HHMM(isoStr) {
+  if (!isoStr) return '';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: IST_TZ,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(new Date(isoStr));
+  const h = parts.find(p => p.type === 'hour').value;
+  const m = parts.find(p => p.type === 'minute').value;
+  return `${h}:${m}`;
+}
+
+function getFlexWindowMinutes(loc) {
+  const raw = loc?.flex_minutes ?? loc?.grace_minutes ?? MAX_EARLY_LATE_MINS;
+  const parsed = parseInt(raw, 10);
+  if (Number.isNaN(parsed) || parsed <= 0) return MAX_EARLY_LATE_MINS;
+  return Math.min(MAX_EARLY_LATE_MINS, parsed);
+}
+
+// Validates Clock In within ±1 hour (or configured window capped at 60m) of shift_start
+function validateEarlyLateClockIn(workDateStr, nowMs, location) {
+  if (!location?.shift_start) return { ok: true, label: 'Present' };
+
+  const flexMins = getFlexWindowMinutes(location);
+  const startMs = new Date(buildISTTimestamp(workDateStr, location.shift_start)).getTime();
+  const earliestMs = startMs - flexMins * 60000;
+  const latestMs = startMs + flexMins * 60000;
+
+  if (nowMs < earliestMs) {
+    return {
+      ok: false,
+      reason: `❌ Too early to clock in. Window opens at ${formatISTTime12(new Date(earliestMs))} (max ${flexMins}m early).`
+    };
+  }
+  if (nowMs > latestMs) {
+    return {
+      ok: false,
+      reason: `❌ Clock-in window closed at ${formatISTTime12(new Date(latestMs))} (max ${flexMins}m late). Contact supervisor/admin.`
+    };
+  }
+
+  if (nowMs < startMs) return { ok: true, label: 'Present (Early In)' };
+  if (nowMs > startMs) return { ok: true, label: 'Late' };
+  return { ok: true, label: 'Present' };
+}
+
+// Splits worked minutes into Regular vs Overtime (Sundays, Holidays, or Post-Shift)
+function splitRegularAndOvertimeMinutes(log, isSundayOrHoliday) {
+  const totalMins = Math.max(0, Math.round(log.total_minutes || 0));
+  if (!log.clock_in || !log.clock_out) {
+    return { regularMins: 0, overtimeMins: 0, postShiftOtMins: 0, restHolidayOtMins: 0 };
+  }
+
+  // Sundays and official holidays count 100% as overtime
+  if (isSundayOrHoliday || String(log.status || '').startsWith('Overtime')) {
+    return {
+      regularMins: 0,
+      overtimeMins: totalMins,
+      postShiftOtMins: 0,
+      restHolidayOtMins: totalMins
+    };
+  }
+
+  const shiftEndStr = log.locations?.shift_end || currentLocation?.shift_end;
+  if (!shiftEndStr || !log.work_date) {
+    return { regularMins: totalMins, overtimeMins: 0, postShiftOtMins: 0, restHolidayOtMins: 0 };
+  }
+
+  const inMs = new Date(log.clock_in).getTime();
+  const outMs = new Date(log.clock_out).getTime();
+  const shiftEndMs = new Date(buildISTTimestamp(log.work_date, shiftEndStr)).getTime();
+
+  if (outMs <= shiftEndMs) {
+    return { regularMins: totalMins, overtimeMins: 0, postShiftOtMins: 0, restHolidayOtMins: 0 };
+  }
+
+  const postShiftMs = Math.max(0, outMs - Math.max(inMs, shiftEndMs));
+  const postShiftOtMins = Math.min(totalMins, Math.round(postShiftMs / 60000));
+  const regularMins = Math.max(0, totalMins - postShiftOtMins);
+
+  return {
+    regularMins,
+    overtimeMins: postShiftOtMins,
+    postShiftOtMins,
+    restHolidayOtMins: 0
+  };
+}
+
+// Live IST 12-Hour Header Clock
 setInterval(() => {
   const now = new Date();
   const clockEl = document.getElementById('liveClock');
   if (clockEl) {
     clockEl.innerText = now.toLocaleString('en-IN', {
+      timeZone: IST_TZ,
       weekday: 'short',
       day: '2-digit',
       month: 'short',
       hour: '2-digit',
       minute: '2-digit',
-      second: '2-digit'
-    });
+      second: '2-digit',
+      hour12: true
+    }).toUpperCase() + ' IST';
   }
 }, 1000);
+
+// === AUTOMATIC CLOCK-OUT ENGINE (RUNS ON LOAD & EVERY 60s) ===
+async function runAutoClockOutCheck() {
+  try {
+    const now = new Date();
+    const todayIST = getISTDateString(now);
+
+    const { data: openLogs, error } = await db
+      .from('attendance_logs')
+      .select('*, locations(shift_end)')
+      .is('clock_out', null);
+
+    if (error || !openLogs || openLogs.length === 0) return;
+
+    for (const log of openLogs) {
+      const shiftEnd = log.locations?.shift_end || '18:00:00';
+      const autoOutIso = buildISTTimestamp(log.work_date, shiftEnd);
+      const autoOutMs = new Date(autoOutIso).getTime();
+
+      if (now.getTime() >= autoOutMs || log.work_date < todayIST) {
+        const inMs = new Date(log.clock_in).getTime();
+        const effectiveOutMs = Math.max(inMs, autoOutMs);
+        const minsWorked = Math.max(0, Math.round((effectiveOutMs - inMs) / 60000));
+        const updatedStatus = String(log.status || '').includes('Auto-Out')
+          ? log.status
+          : `${log.status} (Auto-Out)`;
+
+        await db
+          .from('attendance_logs')
+          .update({
+            clock_out: new Date(effectiveOutMs).toISOString(),
+            total_minutes: minsWorked,
+            is_auto_out: true,
+            status: updatedStatus
+          })
+          .eq('id', log.id);
+      }
+    }
+  } catch (e) {
+    console.warn('Auto clock-out check skipped:', e);
+  }
+}
+
+setInterval(() => {
+  if (currentUser) runAutoClockOutCheck();
+}, 60000);
 
 // === AUTHENTICATION & PIN MANAGEMENT ===
 function togglePinVisibility() {
@@ -138,20 +336,25 @@ window.onload = () => {
   }
 };
 
-function initApp() {
+async function initApp() {
   document.getElementById('loginView').classList.add('hidden');
   document.getElementById('logoutBtn').classList.remove('hidden');
+
+  await runAutoClockOutCheck();
 
   if (currentUser.role === 'admin') {
     document.getElementById('adminView').classList.remove('hidden');
     loadAdminDashboard();
+  } else if (currentUser.role === 'supervisor') {
+    document.getElementById('supView').classList.remove('hidden');
+    loadSupervisorDashboard();
   } else {
     document.getElementById('empView').classList.remove('hidden');
     loadEmployeeDashboard();
   }
 }
 
-// === ANTI-MOCK GPS & GEOFENCING ENGINE ===
+// === ANTI-MOCK GPS & MAP GEOFENCING ENGINE ===
 function haversineMeters(lat1, lon1, lat2, lon2) {
   const R = 6371000;
   const toRad = deg => (deg * Math.PI) / 180;
@@ -163,13 +366,89 @@ function haversineMeters(lat1, lon1, lat2, lon2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+function initEmployeeMap() {
+  const mapEl = document.getElementById('empMapCanvas');
+  if (!mapEl || typeof L === 'undefined') return;
+
+  const defaultLat = currentLocation?.latitude || 26.48;
+  const defaultLng = currentLocation?.longitude || 90.56;
+
+  if (!empMap) {
+    empMap = L.map('empMapCanvas', { zoomControl: false }).setView([defaultLat, defaultLng], 16);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap'
+    }).addTo(empMap);
+  } else {
+    empMap.setView([defaultLat, defaultLng], 16);
+  }
+
+  if (empSiteCircle) empMap.removeLayer(empSiteCircle);
+  if (currentLocation?.latitude && currentLocation?.longitude) {
+    empSiteCircle = L.circle([currentLocation.latitude, currentLocation.longitude], {
+      radius: currentLocation.radius_meters || 150,
+      color: '#2563eb',
+      fillColor: '#3b82f6',
+      fillOpacity: 0.14
+    }).addTo(empMap);
+  }
+
+  setTimeout(() => empMap?.invalidateSize(), 150);
+}
+
+function updateEmployeeGeofenceCard(latitude, longitude, accuracy) {
+  const badgeEl = document.getElementById('geofenceBadgeText');
+  const siteEl = document.getElementById('empMapSiteName');
+  const distEl = document.getElementById('distanceStatus');
+
+  if (empMap && typeof L !== 'undefined') {
+    if (!empUserMarker) {
+      empUserMarker = L.circleMarker([latitude, longitude], {
+        radius: 8,
+        color: '#ffffff',
+        weight: 2,
+        fillColor: '#2563eb',
+        fillOpacity: 1
+      }).addTo(empMap);
+    } else {
+      empUserMarker.setLatLng([latitude, longitude]);
+    }
+    empMap.panTo([latitude, longitude]);
+  }
+
+  if (!currentLocation) {
+    siteEl.innerText = 'No Site Assigned';
+    badgeEl.className = 'text-[11px] font-extrabold tracking-wide uppercase text-amber-600';
+    badgeEl.innerText = 'UNASSIGNED SITE';
+    distEl.innerText = `GPS accuracy: ±${Math.round(accuracy)}m`;
+    return;
+  }
+
+  siteEl.innerText = currentLocation.name;
+  const dist = Math.round(
+    haversineMeters(latitude, longitude, currentLocation.latitude, currentLocation.longitude)
+  );
+  const allowed = currentLocation.radius_meters;
+
+  if (dist <= allowed) {
+    badgeEl.className = 'text-[11px] font-extrabold tracking-wide uppercase text-emerald-600';
+    badgeEl.innerText = 'AUTHORISED LOCATION';
+    distEl.className = 'text-[11px] text-emerald-700 font-medium mt-0.5';
+    distEl.innerText = `Inside zone: ${dist}m away (Max ${allowed}m)`;
+  } else {
+    badgeEl.className = 'text-[11px] font-extrabold tracking-wide uppercase text-rose-600';
+    badgeEl.innerText = 'UNAUTHORISED LOCATION';
+    distEl.className = 'text-[11px] text-rose-600 font-medium mt-0.5';
+    distEl.innerText = `${dist}m away from ${currentLocation.name} (Must be within ${allowed}m)`;
+  }
+}
+
 function refreshGPS() {
   const statusEl = document.getElementById('gpsStatus');
-  const distEl = document.getElementById('distanceStatus');
-  statusEl.innerText = 'Verifying live satellite coordinates...';
+  if (statusEl) statusEl.innerText = 'Verifying live GPS...';
 
   if (!navigator.geolocation) {
-    statusEl.innerText = 'GPS not supported on this browser.';
+    if (statusEl) statusEl.innerText = 'GPS not supported.';
     return;
   }
 
@@ -178,10 +457,11 @@ function refreshGPS() {
       const { latitude, longitude, accuracy } = pos.coords;
       const ageMs = Date.now() - pos.timestamp;
 
-      // Anti-Mock Heuristics
       if (ageMs > 15000 || accuracy > 120 || accuracy === 0) {
-        statusEl.className = 'text-xs text-red-400 font-semibold';
-        statusEl.innerText = `⚠️ Suspicious or weak GPS signal (Accuracy: ${Math.round(accuracy)}m). Disable Mock Location & step outdoors.`;
+        if (statusEl) {
+          statusEl.className = 'text-[10px] text-red-400 font-semibold truncate';
+          statusEl.innerText = `Weak/Mock GPS (±${Math.round(accuracy)}m)`;
+        }
         liveCoords = null;
         return;
       }
@@ -191,8 +471,10 @@ function refreshGPS() {
         const jump = haversineMeters(prev.lat, prev.lng, latitude, longitude);
         const dt = (Date.now() - prev.time) / 1000;
         if (dt > 0 && jump / dt > 80) {
-          statusEl.className = 'text-xs text-red-400 font-semibold';
-          statusEl.innerText = '⚠️ Mock GPS jump detected. Punch blocked.';
+          if (statusEl) {
+            statusEl.className = 'text-[10px] text-red-400 font-semibold truncate';
+            statusEl.innerText = 'Mock GPS jump blocked';
+          }
           liveCoords = null;
           return;
         }
@@ -201,32 +483,71 @@ function refreshGPS() {
       gpsReadings.push({ lat: latitude, lng: longitude, time: Date.now() });
       liveCoords = { latitude, longitude, accuracy };
 
-      statusEl.className = 'text-xs text-emerald-400';
-      statusEl.innerText = `✓ Verified Live GPS (±${Math.round(accuracy)}m)`;
-
-      if (currentLocation) {
-        const dist = Math.round(
-          haversineMeters(latitude, longitude, currentLocation.latitude, currentLocation.longitude)
-        );
-        const allowed = currentLocation.radius_meters;
-        if (dist <= allowed) {
-          distEl.className = 'text-xs text-emerald-400 font-medium';
-          distEl.innerText = `Inside Geofence: ${dist}m away from ${currentLocation.name} (Max ${allowed}m)`;
-        } else {
-          distEl.className = 'text-xs text-red-400 font-medium';
-          distEl.innerText = `Outside Geofence: ${dist}m away (Must be within ${allowed}m)`;
-        }
+      if (statusEl) {
+        statusEl.className = 'text-[10px] text-emerald-400 truncate';
+        statusEl.innerText = `✓ Live GPS (±${Math.round(accuracy)}m)`;
       }
+      updateEmployeeGeofenceCard(latitude, longitude, accuracy);
     },
     () => {
-      statusEl.className = 'text-xs text-red-400';
-      statusEl.innerText = 'Location permission denied. Enable High Accuracy GPS.';
+      if (statusEl) {
+        statusEl.className = 'text-[10px] text-red-400 truncate';
+        statusEl.innerText = 'Enable High Accuracy GPS';
+      }
     },
     { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
   );
 }
 
-// === LIVE CAMERA CAPTURE (NO GALLERY ALLOWED) ===
+// === EMPLOYEE DRAWERS & LIVE SELFIE (REQUIRED FOR CLOCK IN & CLOCK OUT) ===
+function toggleEmpDrawer(id) {
+  const target = document.getElementById(id);
+  const willOpen = target?.classList.contains('hidden');
+  closeEmpDrawers();
+  if (willOpen && target) target.classList.remove('hidden');
+}
+
+function closeEmpDrawers() {
+  ['drawerSelfie', 'drawerDetails'].forEach(id => {
+    document.getElementById(id)?.classList.add('hidden');
+  });
+}
+
+function openSelfieDrawer(punchType) {
+  pendingPunchType = punchType;
+  const titleEl = document.getElementById('selfieDrawerTitle');
+  const confirmBtn = document.getElementById('confirmSelfiePunchBtn');
+
+  if (punchType === 'IN') {
+    titleEl.innerText = 'Clock In — Live Selfie Required';
+    confirmBtn.innerText = 'Confirm & Clock In';
+    confirmBtn.className = 'w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 rounded-xl text-xs';
+  } else if (punchType === 'OUT') {
+    titleEl.innerText = 'Clock Out — Live Selfie Required';
+    confirmBtn.innerText = 'Confirm & Clock Out';
+    confirmBtn.className = 'w-full bg-amber-600 hover:bg-amber-500 text-white font-bold py-2.5 rounded-xl text-xs';
+  } else {
+    titleEl.innerText = 'Live Selfie Verification';
+    confirmBtn.classList.add('hidden');
+  }
+
+  if (punchType && capturedBlob) {
+    confirmBtn.classList.remove('hidden');
+  } else {
+    confirmBtn.classList.add('hidden');
+  }
+
+  closeEmpDrawers();
+  document.getElementById('drawerSelfie').classList.remove('hidden');
+}
+
+function showPunchToast(text) {
+  const wrap = document.getElementById('punchToastWrap');
+  const msg = document.getElementById('punchMsg');
+  if (msg) msg.innerText = text;
+  if (wrap) wrap.classList.remove('hidden');
+}
+
 async function startCamera() {
   try {
     mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -240,7 +561,7 @@ async function startCamera() {
     document.getElementById('selfiePreview').classList.add('hidden');
     document.getElementById('snapBtn').classList.remove('hidden');
   } catch (e) {
-    alert('Camera access required for live selfie attendance.');
+    alert('Camera access is required for live selfie attendance.');
   }
 }
 
@@ -251,20 +572,28 @@ function captureSelfie() {
   canvas.height = 360;
   const ctx = canvas.getContext('2d');
 
-  // Mirror front camera
   ctx.translate(360, 0);
   ctx.scale(-1, 1);
   ctx.drawImage(video, 0, 0, 360, 360);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-  // Watermark Timestamp & GPS onto Selfie
-  ctx.fillStyle = 'rgba(0,0,0,0.65)';
+  const istNowStr = new Date().toLocaleString('en-IN', {
+    timeZone: IST_TZ,
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  }).toUpperCase();
+
+  ctx.fillStyle = 'rgba(0,0,0,0.68)';
   ctx.fillRect(0, 310, 360, 50);
   ctx.fillStyle = '#ffffff';
   ctx.font = '11px sans-serif';
-  ctx.fillText(`${currentUser.full_name} (${currentUser.emp_code})`, 10, 328);
+  ctx.fillText(`${currentUser.full_name} (${currentUser.emp_code}) • ${pendingPunchType || 'VERIFY'}`, 10, 328);
   ctx.fillText(
-    `${new Date().toLocaleString()} | GPS: ${
+    `${istNowStr} IST | GPS: ${
       liveCoords ? liveCoords.latitude.toFixed(4) + ',' + liveCoords.longitude.toFixed(4) : 'Checking'
     }`,
     10,
@@ -279,6 +608,10 @@ function captureSelfie() {
       img.classList.remove('hidden');
       video.classList.add('hidden');
       if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+
+      if (pendingPunchType) {
+        document.getElementById('confirmSelfiePunchBtn').classList.remove('hidden');
+      }
     },
     'image/jpeg',
     0.65
@@ -287,49 +620,102 @@ function captureSelfie() {
 
 // === EMPLOYEE DASHBOARD & PUNCH ===
 async function loadEmployeeDashboard() {
+  const today = getISTDateString();
   document.getElementById('empName').innerText = `${currentUser.full_name} (${currentUser.emp_code})`;
+  document.getElementById('empNameShort').innerText = `${currentUser.full_name} (${currentUser.emp_code})`;
+
   if (currentLocation) {
     document.getElementById('empSiteInfo').innerText =
-      `Site: ${currentLocation.name} | Shift: ${currentLocation.shift_start.slice(0, 5)} - ${currentLocation.shift_end.slice(0, 5)}`;
+      `Site: ${currentLocation.name} | Shift: ${formatShiftTime12(currentLocation.shift_start)} - ${formatShiftTime12(currentLocation.shift_end)} (Auto-Out)`;
   }
+
+  initEmployeeMap();
   refreshGPS();
 
-  const today = new Date().toISOString().split('T')[0];
-  const { data: log } = await db
-    .from('attendance_logs')
-    .select('*')
-    .eq('employee_id', currentUser.id)
-    .eq('work_date', today)
-    .single();
+  const [{ data: holToday }, { data: log }, { data: lastOutLog }] = await Promise.all([
+    db.from('holidays').select('*').eq('holiday_date', today).maybeSingle(),
+    db.from('attendance_logs').select('*').eq('employee_id', currentUser.id).eq('work_date', today).maybeSingle(),
+    db
+      .from('attendance_logs')
+      .select('work_date, clock_out')
+      .eq('employee_id', currentUser.id)
+      .not('clock_out', 'is', null)
+      .order('clock_out', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+  ]);
 
-  if (log) {
-    document.getElementById('todayStatusBadge').innerText = log.clock_out
-      ? 'Shift Completed'
-      : `In: ${new Date(log.clock_in).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} (${log.status})`;
-    if (log.clock_in) document.getElementById('clockInBtn').disabled = true;
-    if (log.clock_out) document.getElementById('clockOutBtn').disabled = true;
+  const isRestDay = isSundayDateStr(today);
+  const dayPill = document.getElementById('dayTypePill');
+  if (holToday) {
+    dayPill.innerText = `Holiday Overtime (${holToday.title})`;
+    dayPill.classList.remove('hidden');
+  } else if (isRestDay) {
+    dayPill.innerText = 'Sunday Rest Day (Overtime)';
+    dayPill.classList.remove('hidden');
+  } else {
+    dayPill.classList.add('hidden');
   }
 
-  // Monthly stats
+  if (lastOutLog?.clock_out) {
+    document.getElementById('lastPunchText').innerText =
+      `Last out: ${formatISTTime12(lastOutLog.clock_out)} (${lastOutLog.work_date})`;
+  } else {
+    document.getElementById('lastPunchText').innerText = 'Last out: No previous punch';
+  }
+
+  const inBtn = document.getElementById('clockInBtn');
+  const outBtn = document.getElementById('clockOutBtn');
+
+  if (log) {
+    if (log.clock_out) {
+      document.getElementById('todayStatusBadge').innerText =
+        `Completed (${formatDurationHHMM(log.total_minutes)}) • ${log.status}`;
+      inBtn.classList.add('hidden');
+      outBtn.classList.remove('hidden');
+      outBtn.disabled = true;
+    } else if (log.clock_in) {
+      document.getElementById('todayStatusBadge').innerText =
+        `In: ${formatISTTime12(log.clock_in)} (${log.status})`;
+      inBtn.classList.add('hidden');
+      outBtn.classList.remove('hidden');
+      outBtn.disabled = false;
+    }
+  } else {
+    document.getElementById('todayStatusBadge').innerText = 'Not Punched';
+    inBtn.classList.remove('hidden');
+    inBtn.disabled = false;
+    outBtn.classList.add('hidden');
+  }
+
   const monthStart = today.slice(0, 7) + '-01';
-  const { data: monthLogs } = await db
-    .from('attendance_logs')
-    .select('*')
-    .eq('employee_id', currentUser.id)
-    .gte('work_date', monthStart);
+  const [{ data: monthLogs }, { data: monthHolidays }] = await Promise.all([
+    db.from('attendance_logs').select('*').eq('employee_id', currentUser.id).gte('work_date', monthStart),
+    db.from('holidays').select('holiday_date').gte('holiday_date', monthStart)
+  ]);
+
+  const holidaySet = new Set((monthHolidays || []).map(h => h.holiday_date));
 
   if (monthLogs) {
     document.getElementById('myPresentCount').innerText = monthLogs.length;
-    document.getElementById('myLateCount').innerText = monthLogs.filter(l => l.status === 'Late').length;
-    const mins = monthLogs.reduce((acc, l) => acc + (l.total_minutes || 0), 0);
-    document.getElementById('myHoursCount').innerText = Math.round(mins / 60) + 'h';
+    let totalMins = 0;
+    let overtimeMins = 0;
+
+    monthLogs.forEach(l => {
+      totalMins += l.total_minutes || 0;
+      const isSunOrHol = isSundayDateStr(l.work_date) || holidaySet.has(l.work_date);
+      const split = splitRegularAndOvertimeMinutes(l, isSunOrHol);
+      overtimeMins += split.overtimeMins;
+    });
+
+    document.getElementById('myOvertimeCount').innerText = formatDurationHHMM(overtimeMins);
+    document.getElementById('myHoursCount').innerText = formatDurationHHMM(totalMins);
   }
 }
 
-async function handlePunch(type) {
-  const msgEl = document.getElementById('punchMsg');
+function initiatePunch(type) {
   if (!liveCoords) {
-    msgEl.innerText = '❌ Valid live GPS lock required.';
+    showPunchToast('❌ Valid live GPS lock required.');
     refreshGPS();
     return;
   }
@@ -341,40 +727,110 @@ async function handlePunch(type) {
       currentLocation.longitude
     );
     if (dist > currentLocation.radius_meters) {
-      msgEl.innerText = `❌ You are ${Math.round(dist)}m away. Move inside the ${currentLocation.radius_meters}m site zone.`;
+      showPunchToast(
+        `❌ You are ${Math.round(dist)}m away. Move inside the ${currentLocation.radius_meters}m site zone.`
+      );
+      return;
+    }
+  }
+
+  // Enforce ±1-hour window before opening camera for Clock In on regular days
+  if (type === 'IN') {
+    const today = getISTDateString();
+    if (!isSundayDateStr(today)) {
+      const check = validateEarlyLateClockIn(today, Date.now(), currentLocation);
+      if (!check.ok) {
+        showPunchToast(check.reason);
+        return;
+      }
+    }
+  }
+
+  capturedBlob = null;
+  document.getElementById('selfiePreview').classList.add('hidden');
+  document.getElementById('cameraPlaceholder').classList.remove('hidden');
+  openSelfieDrawer(type);
+  startCamera();
+}
+
+async function confirmPendingPunch() {
+  if (!pendingPunchType) return;
+  const type = pendingPunchType;
+  pendingPunchType = null;
+  closeEmpDrawers();
+  await handlePunch(type);
+}
+
+async function handlePunch(type) {
+  if (!liveCoords) {
+    showPunchToast('❌ Valid live GPS lock required.');
+    refreshGPS();
+    return;
+  }
+  if (currentLocation) {
+    const dist = haversineMeters(
+      liveCoords.latitude,
+      liveCoords.longitude,
+      currentLocation.latitude,
+      currentLocation.longitude
+    );
+    if (dist > currentLocation.radius_meters) {
+      showPunchToast(
+        `❌ You are ${Math.round(dist)}m away. Move inside the ${currentLocation.radius_meters}m site zone.`
+      );
       return;
     }
   }
   if (!capturedBlob) {
-    msgEl.innerText = '❌ Capture a live selfie first.';
+    initiatePunch(type);
     return;
   }
 
-  msgEl.innerText = 'Uploading selfie & recording punch...';
-  const today = new Date().toISOString().split('T')[0];
+  const today = getISTDateString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
   if (type === 'IN') {
-    const fileName = `${today}_${currentUser.emp_code}_${Date.now()}.jpg`;
+    const [{ data: holToday }, { data: existing }] = await Promise.all([
+      db.from('holidays').select('title').eq('holiday_date', today).maybeSingle(),
+      db.from('attendance_logs').select('id').eq('employee_id', currentUser.id).eq('work_date', today).maybeSingle()
+    ]);
+
+    if (existing) {
+      showPunchToast('⚠️ You have already clocked in today.');
+      loadEmployeeDashboard();
+      return;
+    }
+
+    let status = 'Present';
+    if (holToday) {
+      status = `Overtime (Holiday: ${holToday.title})`;
+    } else if (isSundayDateStr(today)) {
+      status = 'Overtime (Sunday Rest Day)';
+    } else {
+      const check = validateEarlyLateClockIn(today, nowMs, currentLocation);
+      if (!check.ok) {
+        showPunchToast(check.reason);
+        return;
+      }
+      status = check.label;
+    }
+
+    showPunchToast('Uploading Clock In selfie...');
+    const fileName = `${today}_${currentUser.emp_code}_IN_${Date.now()}.jpg`;
     const { error: upErr } = await db.storage.from('selfies').upload(fileName, capturedBlob);
     if (upErr) {
-      msgEl.innerText = 'Upload error: ' + upErr.message;
+      showPunchToast('❌ Selfie upload error: ' + upErr.message);
       return;
     }
     const { data: pubUrl } = db.storage.from('selfies').getPublicUrl(fileName);
-
-    let status = 'Present';
-    if (currentLocation) {
-      const [sh, sm] = currentLocation.shift_start.split(':').map(Number);
-      const shiftDeadline = new Date();
-      shiftDeadline.setHours(sh, sm + (currentLocation.grace_minutes || 15), 0, 0);
-      if (new Date() > shiftDeadline) status = 'Late';
-    }
+    capturedBlob = null;
 
     const { error } = await db.from('attendance_logs').insert({
       employee_id: currentUser.id,
       location_id: currentLocation?.id || null,
       work_date: today,
-      clock_in: new Date().toISOString(),
+      clock_in: nowIso,
       status,
       in_lat: liveCoords.latitude,
       in_lng: liveCoords.longitude,
@@ -382,9 +838,10 @@ async function handlePunch(type) {
       selfie_url: pubUrl.publicUrl
     });
 
-    if (error) msgEl.innerText = error.message;
-    else {
-      msgEl.innerText = `✅ Clocked In (${status})!`;
+    if (error) {
+      showPunchToast('❌ ' + error.message);
+    } else {
+      showPunchToast(`✅ Clocked In at ${formatISTTime12(nowIso)} (${status})`);
       loadEmployeeDashboard();
     }
   } else {
@@ -393,24 +850,203 @@ async function handlePunch(type) {
       .select('*')
       .eq('employee_id', currentUser.id)
       .eq('work_date', today)
-      .single();
+      .maybeSingle();
 
     if (!existing) {
-      msgEl.innerText = '❌ You have not clocked in today.';
+      showPunchToast('❌ You have not clocked in today.');
       return;
     }
 
-    const minsWorked = Math.round((Date.now() - new Date(existing.clock_in).getTime()) / 60000);
+    showPunchToast('Uploading Clock Out selfie...');
+    const fileName = `${today}_${currentUser.emp_code}_OUT_${Date.now()}.jpg`;
+    const { error: upErr } = await db.storage.from('selfies').upload(fileName, capturedBlob);
+    if (upErr) {
+      showPunchToast('❌ Selfie upload error: ' + upErr.message);
+      return;
+    }
+    const { data: pubUrl } = db.storage.from('selfies').getPublicUrl(fileName);
+    capturedBlob = null;
+
+    const minsWorked = Math.max(0, Math.round((nowMs - new Date(existing.clock_in).getTime()) / 60000));
+    let finalStatus = existing.status || 'Present';
+
+    if (currentLocation?.shift_end && !String(finalStatus).startsWith('Overtime')) {
+      const shiftEndMs = new Date(buildISTTimestamp(today, currentLocation.shift_end)).getTime();
+      if (nowMs > shiftEndMs && !finalStatus.includes('Post-Shift OT')) {
+        finalStatus = `${finalStatus} + Post-Shift OT`;
+      } else if (nowMs < shiftEndMs - 15 * 60000 && !finalStatus.includes('Early Out')) {
+        finalStatus = `${finalStatus} (Early Out)`;
+      }
+    }
+
     const { error } = await db
       .from('attendance_logs')
-      .update({ clock_out: new Date().toISOString(), total_minutes: minsWorked })
+      .update({
+        clock_out: nowIso,
+        total_minutes: minsWorked,
+        out_selfie_url: pubUrl.publicUrl,
+        out_lat: liveCoords.latitude,
+        out_lng: liveCoords.longitude,
+        status: finalStatus
+      })
       .eq('id', existing.id);
 
-    if (error) msgEl.innerText = error.message;
-    else {
-      msgEl.innerText = `✅ Clocked Out! Worked ${Math.floor(minsWorked / 60)}h ${minsWorked % 60}m.`;
+    if (error) {
+      showPunchToast('❌ ' + error.message);
+    } else {
+      showPunchToast(`✅ Clocked Out at ${formatISTTime12(nowIso)} • Worked ${formatDurationHHMM(minsWorked)}`);
       loadEmployeeDashboard();
     }
+  }
+}
+
+// === SUPERVISOR DASHBOARD & MANUAL ATTENDANCE (SITE-SCOPED) ===
+async function loadSupervisorDashboard() {
+  document.getElementById('supName').innerText = `${currentUser.full_name} (${currentUser.emp_code})`;
+  document.getElementById('supSiteInfo').innerText =
+    `Site: ${currentLocation?.name || 'All Assigned Sites'}`;
+
+  const today = getISTDateString();
+
+  let staffQuery = db
+    .from('employees')
+    .select('id, emp_code, full_name, assigned_location_id, locations(name)')
+    .eq('role', 'employee')
+    .eq('is_active', true);
+
+  if (currentUser.assigned_location_id) {
+    staffQuery = staffQuery.eq('assigned_location_id', currentUser.assigned_location_id);
+  }
+
+  let logsQuery = db
+    .from('attendance_logs')
+    .select('*, employees(full_name, emp_code), locations(name)')
+    .eq('work_date', today);
+
+  if (currentUser.assigned_location_id) {
+    logsQuery = logsQuery.eq('location_id', currentUser.assigned_location_id);
+  }
+
+  const [{ data: staff }, { data: logs }] = await Promise.all([staffQuery, logsQuery]);
+
+  const empSelect = document.getElementById('supEmpSelect');
+  empSelect.innerHTML =
+    (staff || [])
+      .map(e => `<option value="${e.id}" data-loc="${e.assigned_location_id || ''}">${e.full_name} (${e.emp_code})</option>`)
+      .join('') || '<option value="">No employees assigned to this site</option>';
+
+  document.getElementById('supLogsList').innerHTML =
+    (logs || [])
+      .map(
+        l => `
+      <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between items-center gap-2">
+        <div>
+          <p class="font-bold text-white">${l.employees?.full_name} (${l.employees?.emp_code})</p>
+          <p class="text-slate-400">
+            In: ${formatISTTime12(l.clock_in)}
+            ${l.clock_out ? ` • Out: ${formatISTTime12(l.clock_out)} (${formatDurationHHMM(l.total_minutes)})` : ''}
+          </p>
+        </div>
+        <span class="px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 font-medium shrink-0">${l.status}</span>
+      </div>
+    `
+      )
+      .join('') || '<p class="text-xs text-slate-400">No punches recorded today for this site.</p>';
+}
+
+async function submitManualAttendance() {
+  const msgEl = document.getElementById('supMsg');
+  const empSelect = document.getElementById('supEmpSelect');
+  const employeeId = empSelect.value;
+  const selectedOpt = empSelect.options[empSelect.selectedIndex];
+  const empLocId = selectedOpt?.dataset?.loc || currentLocation?.id || null;
+  const punchType = document.getElementById('supPunchType').value;
+  const manualStatus = document.getElementById('supStatusSelect').value;
+  const remark = document.getElementById('supRemark').value.trim();
+
+  if (!employeeId) {
+    msgEl.className = 'text-xs mt-1 text-red-400';
+    msgEl.innerText = '❌ Please select an employee.';
+    return;
+  }
+
+  msgEl.className = 'text-xs mt-1 text-slate-400';
+  msgEl.innerText = 'Saving manual attendance...';
+
+  const today = getISTDateString();
+  const nowIso = new Date().toISOString();
+  const baseStatus = isSundayDateStr(today) && manualStatus === 'Present' ? 'Overtime (Sunday Rest Day)' : manualStatus;
+  const taggedStatus = `${baseStatus} (Manual by ${currentUser.emp_code}${remark ? ': ' + remark : ''})`;
+
+  if (punchType === 'IN') {
+    const { data: existing } = await db
+      .from('attendance_logs')
+      .select('id')
+      .eq('employee_id', employeeId)
+      .eq('work_date', today)
+      .maybeSingle();
+
+    if (existing) {
+      msgEl.className = 'text-xs mt-1 text-amber-400';
+      msgEl.innerText = '⚠️ Employee already has a Clock In record today.';
+      return;
+    }
+
+    const { error } = await db.from('attendance_logs').insert({
+      employee_id: employeeId,
+      location_id: empLocId,
+      work_date: today,
+      clock_in: nowIso,
+      status: taggedStatus,
+      in_lat: currentLocation?.latitude || null,
+      in_lng: currentLocation?.longitude || null,
+      in_accuracy: null,
+      selfie_url: null
+    });
+
+    if (error) {
+      msgEl.className = 'text-xs mt-1 text-red-400';
+      msgEl.innerText = '❌ Error: ' + error.message;
+      return;
+    }
+
+    document.getElementById('supRemark').value = '';
+    msgEl.className = 'text-xs mt-1 text-emerald-400 font-medium';
+    msgEl.innerText = `✅ Manual Clock In recorded at ${formatISTTime12(nowIso)}!`;
+    loadSupervisorDashboard();
+  } else {
+    const { data: existing } = await db
+      .from('attendance_logs')
+      .select('*')
+      .eq('employee_id', employeeId)
+      .eq('work_date', today)
+      .maybeSingle();
+
+    if (!existing) {
+      msgEl.className = 'text-xs mt-1 text-red-400';
+      msgEl.innerText = '❌ No Clock In found for this employee today.';
+      return;
+    }
+
+    const minsWorked = Math.max(0, Math.round((Date.now() - new Date(existing.clock_in).getTime()) / 60000));
+    const { error } = await db
+      .from('attendance_logs')
+      .update({
+        clock_out: nowIso,
+        total_minutes: minsWorked
+      })
+      .eq('id', existing.id);
+
+    if (error) {
+      msgEl.className = 'text-xs mt-1 text-red-400';
+      msgEl.innerText = '❌ Error: ' + error.message;
+      return;
+    }
+
+    document.getElementById('supRemark').value = '';
+    msgEl.className = 'text-xs mt-1 text-emerald-400 font-medium';
+    msgEl.innerText = `✅ Manual Clock Out recorded (${formatDurationHHMM(minsWorked)})!`;
+    loadSupervisorDashboard();
   }
 }
 
@@ -429,9 +1065,7 @@ async function autoCleanOldSelfies(days = 180) {
 
   const expiredFiles = files
     .filter(f => {
-      if (f.created_at) {
-        return new Date(f.created_at).getTime() < cutoffMs;
-      }
+      if (f.created_at) return new Date(f.created_at).getTime() < cutoffMs;
       const datePrefix = f.name.slice(0, 10);
       const parsed = Date.parse(datePrefix);
       return !Number.isNaN(parsed) && parsed < cutoffMs;
@@ -443,7 +1077,7 @@ async function autoCleanOldSelfies(days = 180) {
   }
 }
 
-// === ADMIN DASHBOARD FUNCTIONS ===
+// === ADMIN DASHBOARD & EDIT CLOCK TIME ENTRIES ===
 function switchTab(tabId) {
   document.querySelectorAll('.admin-tab').forEach(el => el.classList.add('hidden'));
   document.getElementById(tabId).classList.remove('hidden');
@@ -451,50 +1085,85 @@ function switchTab(tabId) {
 
 async function loadAdminDashboard() {
   autoCleanOldSelfies(180);
-  const today = new Date().toISOString().split('T')[0];
+  const today = getISTDateString();
+
+  const startInput = document.getElementById('exportStartDate');
+  const endInput = document.getElementById('exportEndDate');
+  if (startInput && !startInput.value) startInput.value = `${today.slice(0, 7)}-01`;
+  if (endInput && !endInput.value) endInput.value = today;
 
   const [{ data: staff }, { data: logs }, { data: sites }, { data: holidays }] = await Promise.all([
     db.from('employees').select('*, locations(name)').eq('role', 'employee'),
-    db.from('attendance_logs').select('*, employees(full_name, emp_code), locations(name)').eq('work_date', today),
+    db.from('attendance_logs').select('*, employees(full_name, emp_code), locations(name, shift_end)').eq('work_date', today),
     db.from('locations').select('*'),
     db.from('holidays').select('*').order('holiday_date', { ascending: true })
   ]);
 
   const isHolidayToday = holidays?.some(h => h.holiday_date === today);
+  const isSundayToday = isSundayDateStr(today);
   const totalStaff = staff?.length || 0;
   const presentCount = logs?.length || 0;
-  const absentCount = isHolidayToday ? 0 : Math.max(0, totalStaff - presentCount);
+  const absentCount = isHolidayToday || isSundayToday ? 0 : Math.max(0, totalStaff - presentCount);
 
   document.getElementById('statTotal').innerText = totalStaff;
   document.getElementById('statPresent').innerText = presentCount;
   document.getElementById('statAbsent').innerText = absentCount;
   document.getElementById('statHoliday').innerText = holidays?.length || 0;
 
-  // Render Live Logs
+  const dayBadge = document.getElementById('adminDayBadge');
+  if (dayBadge) {
+    dayBadge.innerText = isHolidayToday
+      ? 'Public Holiday (Overtime)'
+      : isSundayToday
+      ? 'Sunday Rest Day (Overtime)'
+      : 'Regular Working Day';
+  }
+
   document.getElementById('logsList').innerHTML =
     (logs || [])
       .map(
         l => `
     <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 flex items-center gap-3">
-      <img src="${l.selfie_url}" class="w-12 h-12 rounded-lg object-cover bg-slate-900" />
-      <div class="flex-1 text-xs">
-        <p class="font-bold text-white">${l.employees?.full_name} (${l.employees?.emp_code})</p>
-        <p class="text-slate-400">${l.locations?.name || 'Site'} • In: ${new Date(l.clock_in).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p>
-        <span class="inline-block mt-1 px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400">${l.status}</span>
+      <div class="flex flex-col gap-1 shrink-0">
+        ${
+          l.selfie_url
+            ? `<img src="${l.selfie_url}" title="Clock In Selfie" class="w-11 h-11 rounded-lg object-cover bg-slate-900" />`
+            : `<div class="w-11 h-11 rounded-lg bg-purple-500/20 border border-purple-500/30 flex items-center justify-center text-[9px] font-bold text-purple-300">MANUAL</div>`
+        }
+        ${
+          l.out_selfie_url
+            ? `<img src="${l.out_selfie_url}" title="Clock Out Selfie" class="w-11 h-11 rounded-lg object-cover bg-slate-900 border border-amber-500/40" />`
+            : ''
+        }
+      </div>
+      <div class="flex-1 text-xs min-w-0">
+        <div class="flex justify-between items-start gap-2">
+          <p class="font-bold text-white truncate">${l.employees?.full_name} (${l.employees?.emp_code})</p>
+          <button onclick="editClockEntry('${l.id}')" class="bg-blue-600/20 text-blue-400 border border-blue-500/40 px-2 py-0.5 rounded-lg text-[10px] font-semibold shrink-0">
+            Edit Time
+          </button>
+        </div>
+        <p class="text-slate-400 mt-0.5">${l.locations?.name || 'Site'}</p>
+        <p class="text-slate-300 mt-0.5">
+          In: <b>${formatISTTime12(l.clock_in)}</b> • Out: <b>${l.clock_out ? formatISTTime12(l.clock_out) : 'Active'}</b>
+        </p>
+        <p class="text-blue-300 text-[11px] mt-0.5">
+          Duration: <b>${l.clock_out ? formatDurationHHMM(l.total_minutes) : 'In Progress'}</b>
+        </p>
+        <span class="inline-block mt-1 px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[10px]">${l.status}</span>
       </div>
     </div>
   `
       )
       .join('') || '<p class="text-xs text-slate-400">No attendance punches recorded today.</p>';
 
-  // Render Locations & Dropdown
   document.getElementById('sitesList').innerHTML = (sites || [])
     .map(
       s => `
     <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 text-xs flex justify-between items-center gap-2">
       <div>
         <p class="font-bold">${s.name}</p>
-        <p class="text-slate-400">Shift: ${s.shift_start.slice(0, 5)} - ${s.shift_end.slice(0, 5)} | Radius: ${s.radius_meters}m</p>
+        <p class="text-slate-400">In: ${formatShiftTime12(s.shift_start)} (±${getFlexWindowMinutes(s)}m) • Auto-Out: ${formatShiftTime12(s.shift_end)} • ${s.radius_meters}m</p>
       </div>
       <div class="flex gap-1.5 shrink-0">
         <button onclick="editLocation('${s.id}')" class="bg-blue-600/20 text-blue-400 border border-blue-500/40 px-2.5 py-1 rounded-lg font-medium">
@@ -512,11 +1181,10 @@ async function loadAdminDashboard() {
   document.getElementById('newEmpSite').innerHTML = (sites || [])
     .map(
       s =>
-        `<option value="${s.id}">${s.name} (${s.shift_start.slice(0, 5)}-${s.shift_end.slice(0, 5)})</option>`
+        `<option value="${s.id}">${s.name} (${formatShiftTime12(s.shift_start)} - ${formatShiftTime12(s.shift_end)})</option>`
     )
     .join('');
 
-  // Render Staff
   document.getElementById('staffList').innerHTML = (staff || [])
     .map(
       e => `
@@ -538,7 +1206,6 @@ async function loadAdminDashboard() {
     )
     .join('');
 
-  // Render Holidays
   document.getElementById('holidayList').innerHTML = (holidays || [])
     .map(
       h => `
@@ -561,6 +1228,67 @@ async function loadAdminDashboard() {
     .join('');
 }
 
+async function editClockEntry(logId) {
+  const { data: log, error: fetchErr } = await db
+    .from('attendance_logs')
+    .select('*, employees(full_name, emp_code)')
+    .eq('id', logId)
+    .single();
+
+  if (fetchErr || !log) return alert('Could not load attendance record.');
+
+  const currIn = extractIST_HHMM(log.clock_in) || '09:00';
+  const currOut = extractIST_HHMM(log.clock_out) || '';
+
+  const newIn = prompt(
+    `Edit Clock In Time for ${log.employees?.full_name} (${log.work_date})\nEnter 24h IST time (HH:MM):`,
+    currIn
+  );
+  if (newIn === null) return;
+  if (!/^\d{2}:\d{2}$/.test(newIn.trim())) {
+    return alert('Invalid time format. Use HH:MM (e.g. 09:15 or 14:30).');
+  }
+
+  const newOut = prompt(
+    `Edit Clock Out Time (leave blank if still clocked in)\nEnter 24h IST time (HH:MM):`,
+    currOut
+  );
+  if (newOut === null) return;
+  if (newOut.trim() !== '' && !/^\d{2}:\d{2}$/.test(newOut.trim())) {
+    return alert('Invalid time format. Use HH:MM (e.g. 18:00).');
+  }
+
+  const updatedInIso = buildISTTimestamp(log.work_date, newIn.trim());
+  let updatedOutIso = null;
+  let totalMinutes = null;
+
+  if (newOut.trim() !== '') {
+    updatedOutIso = buildISTTimestamp(log.work_date, newOut.trim());
+    const diffMs = new Date(updatedOutIso).getTime() - new Date(updatedInIso).getTime();
+    if (diffMs < 0) {
+      return alert('Clock Out time cannot be earlier than Clock In time.');
+    }
+    totalMinutes = Math.round(diffMs / 60000);
+  }
+
+  const editedStatus = String(log.status || '').includes('Edited')
+    ? log.status
+    : `${log.status} (Edited)`;
+
+  const { error } = await db
+    .from('attendance_logs')
+    .update({
+      clock_in: updatedInIso,
+      clock_out: updatedOutIso,
+      total_minutes: totalMinutes,
+      status: editedStatus
+    })
+    .eq('id', logId);
+
+  if (error) return alert('Error updating clock times: ' + error.message);
+  loadAdminDashboard();
+}
+
 function fillCurrentCoords() {
   navigator.geolocation.getCurrentPosition(pos => {
     document.getElementById('siteLat').value = pos.coords.latitude.toFixed(6);
@@ -569,13 +1297,19 @@ function fillCurrentCoords() {
 }
 
 async function addLocation() {
+  const flexVal = Math.max(
+    1,
+    Math.min(MAX_EARLY_LATE_MINS, parseInt(document.getElementById('siteFlexMinutes')?.value || '60', 10) || MAX_EARLY_LATE_MINS)
+  );
+
   await db.from('locations').insert({
     name: document.getElementById('siteName').value,
     latitude: parseFloat(document.getElementById('siteLat').value),
     longitude: parseFloat(document.getElementById('siteLng').value),
     radius_meters: parseInt(document.getElementById('siteRadius').value, 10),
     shift_start: document.getElementById('siteStart').value,
-    shift_end: document.getElementById('siteEnd').value
+    shift_end: document.getElementById('siteEnd').value,
+    flex_minutes: flexVal
   });
   loadAdminDashboard();
 }
@@ -608,10 +1342,20 @@ async function editLocation(id) {
   if (name === null) return;
   const radius = prompt('Geofence Radius (meters):', site.radius_meters);
   if (radius === null) return;
-  const shiftStart = prompt('Duty Start (HH:MM):', site.shift_start.slice(0, 5));
+  const shiftStart = prompt('Duty Start (HH:MM 24h IST):', site.shift_start.slice(0, 5));
   if (shiftStart === null) return;
-  const shiftEnd = prompt('Duty End (HH:MM):', site.shift_end.slice(0, 5));
+  const shiftEnd = prompt('Automatic Clock-Out Time (HH:MM 24h IST):', site.shift_end.slice(0, 5));
   if (shiftEnd === null) return;
+  const flexInput = prompt(
+    'Early/Late Clock-In Window in minutes (Max 60 = 1 hour):',
+    String(getFlexWindowMinutes(site))
+  );
+  if (flexInput === null) return;
+
+  const clampedFlex = Math.max(
+    1,
+    Math.min(MAX_EARLY_LATE_MINS, parseInt(flexInput, 10) || MAX_EARLY_LATE_MINS)
+  );
 
   const { error } = await db
     .from('locations')
@@ -619,7 +1363,8 @@ async function editLocation(id) {
       name: name.trim() || site.name,
       radius_meters: parseInt(radius, 10) || site.radius_meters,
       shift_start: shiftStart.trim(),
-      shift_end: shiftEnd.trim()
+      shift_end: shiftEnd.trim(),
+      flex_minutes: clampedFlex
     })
     .eq('id', id);
 
@@ -690,81 +1435,344 @@ async function deleteHoliday(id) {
   loadAdminDashboard();
 }
 
-// === DETAILED MONTHLY SUMMARY & DAILY LOGS CSV EXPORT ===
-async function exportCSV() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth();
-  const monthStr = `${year}-${String(month + 1).padStart(2, '0')}`;
-  const monthStart = `${monthStr}-01`;
-  const todayStr = now.toISOString().split('T')[0];
-  const elapsedDays = now.getDate();
+// === DATE-RANGE MULTI-SHEET WORKBOOK & CSV EXPORT ===
+function enumerateDateRange(startStr, endStr) {
+  const dates = [];
+  const [sy, sm, sd] = startStr.split('-').map(Number);
+  const [ey, em, ed] = endStr.split('-').map(Number);
+  const cur = new Date(Date.UTC(sy, sm - 1, sd, 12, 0, 0));
+  const end = new Date(Date.UTC(ey, em - 1, ed, 12, 0, 0));
+  while (cur <= end) {
+    dates.push(cur.toISOString().slice(0, 10));
+    cur.setUTCDate(cur.getUTCDate() + 1);
+  }
+  return dates;
+}
 
-  const [{ data: staff }, { data: logs }, { data: holidays }] = await Promise.all([
+async function gatherReportData() {
+  const todayStr = getISTDateString();
+  const startDate = document.getElementById('exportStartDate')?.value || `${todayStr.slice(0, 7)}-01`;
+  const endDate = document.getElementById('exportEndDate')?.value || todayStr;
+
+  if (startDate > endDate) {
+    alert('From Date cannot be after To Date.');
+    return null;
+  }
+
+  const [{ data: staff }, { data: logs }, { data: holidays }, { data: sites }] = await Promise.all([
     db
       .from('employees')
-      .select('id, emp_code, full_name, locations(name)')
+      .select('id, emp_code, full_name, assigned_location_id, locations(name)')
       .eq('role', 'employee')
-      .eq('is_active', true),
+      .eq('is_active', true)
+      .order('emp_code', { ascending: true }),
     db
       .from('attendance_logs')
       .select(
-        'employee_id, work_date, status, clock_in, clock_out, total_minutes, employees(emp_code, full_name), locations(name)'
+        'employee_id, location_id, work_date, status, clock_in, clock_out, total_minutes, selfie_url, out_selfie_url, employees(emp_code, full_name), locations(name, shift_end)'
       )
-      .gte('work_date', monthStart)
+      .gte('work_date', startDate)
+      .lte('work_date', endDate)
       .order('work_date', { ascending: true }),
-    db.from('holidays').select('holiday_date, title').gte('holiday_date', monthStart)
+    db
+      .from('holidays')
+      .select('holiday_date, title')
+      .gte('holiday_date', startDate)
+      .lte('holiday_date', endDate)
+      .order('holiday_date', { ascending: true }),
+    db.from('locations').select('id, name').order('name', { ascending: true })
   ]);
 
-  const monthHolidays = (holidays || []).filter(h => h.holiday_date.startsWith(monthStr));
-  const holidayDatesUpToToday = new Set(
-    monthHolidays.filter(h => h.holiday_date <= todayStr).map(h => h.holiday_date)
-  );
-  const holidayCountElapsed = holidayDatesUpToToday.size;
-  const totalHolidaysInMonth = monthHolidays.length;
+  const allDates = enumerateDateRange(startDate, endDate);
+  const holidaySet = new Set((holidays || []).map(h => h.holiday_date));
+  const sundayDates = allDates.filter(d => isSundayDateStr(d));
+  const restOrHolidaySet = new Set([...holidaySet, ...sundayDates]);
+  const workingDates = allDates.filter(d => !restOrHolidaySet.has(d));
 
-  let csv = `KS ATTENDANCE MONTHLY SUMMARY REPORT (${monthStr})\n`;
-  csv += `Generated On,${now.toLocaleString()}\n\n`;
-  csv += `EmpCode,Employee Name,Assigned Site,Days Elapsed (Till Today),Holidays (Till Today),Working Days (Till Today),Total Present,On-Time Days,Late Days,Absent Days,Total Worked Hours,Total Holidays in Month\n`;
+  return {
+    startDate,
+    endDate,
+    allDates,
+    workingDatesCount: workingDates.length,
+    sundayCount: sundayDates.length,
+    holidayCount: (holidays || []).length,
+    holidaySet,
+    restOrHolidaySet,
+    staff: staff || [],
+    logs: logs || [],
+    holidays: holidays || [],
+    sites: sites || []
+  };
+}
 
-  (staff || []).forEach(emp => {
-    const empLogs = (logs || []).filter(
-      l => l.employee_id === emp.id && l.work_date.startsWith(monthStr)
+function buildRowsForScope(data, siteFilterId = null, siteLabel = 'All Sites') {
+  const nowIST = new Date().toLocaleString('en-IN', {
+    timeZone: IST_TZ,
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  }).toUpperCase();
+
+  const scopedStaff = siteFilterId
+    ? data.staff.filter(e => e.assigned_location_id === siteFilterId)
+    : data.staff;
+
+  const scopedLogs = siteFilterId
+    ? data.logs.filter(l => l.location_id === siteFilterId)
+    : data.logs;
+
+  const rows = [];
+  rows.push([`KS ELECTRO SOLUTIONS — ATTENDANCE REPORT (${siteLabel.toUpperCase()})`]);
+  rows.push(['Date Range', `${data.startDate} to ${data.endDate}`, 'Time Zone', 'Asia/Kolkata (IST 12-Hour)']);
+  rows.push([
+    'Generated On',
+    `${nowIST} IST`,
+    'Total Calendar Days',
+    data.allDates.length,
+    'Working Days',
+    data.workingDatesCount,
+    'Sundays (Rest Days)',
+    data.sundayCount,
+    'Public Holidays',
+    data.holidayCount
+  ]);
+  rows.push([]);
+
+  rows.push(['1. EMPLOYEE ATTENDANCE & OVERTIME SUMMARY']);
+  rows.push([
+    'Emp Code',
+    'Employee Name',
+    'Assigned Site',
+    'Working Days',
+    'Regular Present',
+    'Late Days',
+    'Rest/Holiday OT Days',
+    'Absent Days',
+    'Attendance %',
+    'Regular Worked (HH:MM)',
+    'Post-Shift OT (HH:MM)',
+    'Rest/Holiday OT (HH:MM)',
+    'Total Overtime (HH:MM)',
+    'Total Worked (HH:MM)'
+  ]);
+
+  let totRegPresent = 0;
+  let totLate = 0;
+  let totOtDays = 0;
+  let totAbsent = 0;
+  let totRegMins = 0;
+  let totPostShiftOtMins = 0;
+  let totRestHolOtMins = 0;
+
+  scopedStaff.forEach(emp => {
+    const empLogs = scopedLogs.filter(l => l.employee_id === emp.id);
+    const regularLogs = empLogs.filter(
+      l => !data.restOrHolidaySet.has(l.work_date) && !String(l.status || '').startsWith('Overtime')
     );
-    const presentLogs = empLogs.filter(l => !holidayDatesUpToToday.has(l.work_date));
-    const totalPresent = presentLogs.length;
-    const lateDays = presentLogs.filter(l => l.status === 'Late').length;
-    const onTimeDays = totalPresent - lateDays;
-    const workingDaysElapsed = Math.max(0, elapsedDays - holidayCountElapsed);
-    const absentDays = Math.max(0, workingDaysElapsed - totalPresent);
-    const totalMins = empLogs.reduce((sum, l) => sum + (l.total_minutes || 0), 0);
-    const workedHours = (totalMins / 60).toFixed(2);
+    const otDayLogs = empLogs.filter(
+      l => data.restOrHolidaySet.has(l.work_date) || String(l.status || '').startsWith('Overtime')
+    );
 
-    csv += `${emp.emp_code},"${emp.full_name}","${emp.locations?.name || 'Unassigned'}",${elapsedDays},${holidayCountElapsed},${workingDaysElapsed},${totalPresent},${onTimeDays},${lateDays},${absentDays},${workedHours},${totalHolidaysInMonth}\n`;
+    const regPresent = regularLogs.length;
+    const lateDays = regularLogs.filter(l => String(l.status || '').startsWith('Late')).length;
+    const otDays = otDayLogs.length;
+    const absentDays = Math.max(0, data.workingDatesCount - regPresent);
+    const attPct =
+      data.workingDatesCount > 0
+        ? ((regPresent / data.workingDatesCount) * 100).toFixed(1) + '%'
+        : '0.0%';
+
+    let empRegMins = 0;
+    let empPostShiftOtMins = 0;
+    let empRestHolOtMins = 0;
+
+    empLogs.forEach(l => {
+      const isSunOrHol = data.restOrHolidaySet.has(l.work_date);
+      const split = splitRegularAndOvertimeMinutes(l, isSunOrHol);
+      empRegMins += split.regularMins;
+      empPostShiftOtMins += split.postShiftOtMins;
+      empRestHolOtMins += split.restHolidayOtMins;
+    });
+
+    const empTotalOtMins = empPostShiftOtMins + empRestHolOtMins;
+
+    totRegPresent += regPresent;
+    totLate += lateDays;
+    totOtDays += otDays;
+    totAbsent += absentDays;
+    totRegMins += empRegMins;
+    totPostShiftOtMins += empPostShiftOtMins;
+    totRestHolOtMins += empRestHolOtMins;
+
+    rows.push([
+      emp.emp_code,
+      emp.full_name,
+      emp.locations?.name || 'Unassigned',
+      data.workingDatesCount,
+      regPresent,
+      lateDays,
+      otDays,
+      absentDays,
+      attPct,
+      formatDurationHHMM(empRegMins),
+      formatDurationHHMM(empPostShiftOtMins),
+      formatDurationHHMM(empRestHolOtMins),
+      formatDurationHHMM(empTotalOtMins),
+      formatDurationHHMM(empRegMins + empTotalOtMins)
+    ]);
   });
 
-  csv += `\n\nDAILY PUNCH LOGS (${monthStr})\n`;
-  csv += `Date,EmpCode,Employee Name,Site,Status,Clock In,Clock Out,Worked Minutes,Worked Hours\n`;
-  (logs || []).forEach(r => {
-    const cIn = r.clock_in
-      ? new Date(r.clock_in).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      : '';
-    const cOut = r.clock_out
-      ? new Date(r.clock_out).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      : '';
-    const hrs = ((r.total_minutes || 0) / 60).toFixed(2);
-    csv += `${r.work_date},${r.employees?.emp_code},"${r.employees?.full_name}","${r.locations?.name || ''}",${r.status},${cIn},${cOut},${r.total_minutes || 0},${hrs}\n`;
+  const possibleDays = scopedStaff.length * data.workingDatesCount;
+  const overallPct = possibleDays > 0 ? ((totRegPresent / possibleDays) * 100).toFixed(1) + '%' : '0.0%';
+  const grandTotalOtMins = totPostShiftOtMins + totRestHolOtMins;
+
+  rows.push([
+    'TOTAL',
+    `${scopedStaff.length} Staff`,
+    siteLabel,
+    possibleDays,
+    totRegPresent,
+    totLate,
+    totOtDays,
+    totAbsent,
+    overallPct,
+    formatDurationHHMM(totRegMins),
+    formatDurationHHMM(totPostShiftOtMins),
+    formatDurationHHMM(totRestHolOtMins),
+    formatDurationHHMM(grandTotalOtMins),
+    formatDurationHHMM(totRegMins + grandTotalOtMins)
+  ]);
+
+  rows.push([]);
+  rows.push([]);
+
+  rows.push(['2. DAILY ATTENDANCE LOGS (12-HOUR IST)']);
+  rows.push([
+    'Date',
+    'Day Type',
+    'Emp Code',
+    'Employee Name',
+    'Site',
+    'Verification',
+    'Status & Remarks',
+    'Clock In (IST)',
+    'Clock Out (IST)',
+    'Duration (HH:MM)',
+    'Overtime (HH:MM)'
+  ]);
+
+  scopedLogs.forEach(r => {
+    const isSunday = isSundayDateStr(r.work_date);
+    const isHol = data.holidaySet.has(r.work_date);
+    const isSunOrHol = isSunday || isHol;
+    const split = splitRegularAndOvertimeMinutes(r, isSunOrHol);
+
+    const dayType = isHol
+      ? 'Public Holiday (OT)'
+      : isSunday
+      ? 'Sunday Rest Day (OT)'
+      : split.postShiftOtMins > 0
+      ? 'Working Day + Post-Shift OT'
+      : 'Working Day';
+
+    const verification =
+      r.selfie_url && r.out_selfie_url
+        ? 'In + Out Selfie'
+        : r.selfie_url
+        ? 'In Selfie Only'
+        : 'Manual Entry';
+
+    const durFormatted = r.clock_out ? formatDurationHHMM(r.total_minutes) : 'Active';
+    const otFormatted = r.clock_out ? formatDurationHHMM(split.overtimeMins) : '00h:00m';
+
+    rows.push([
+      r.work_date,
+      dayType,
+      r.employees?.emp_code || '',
+      r.employees?.full_name || '',
+      r.locations?.name || 'Unassigned',
+      verification,
+      r.status || '',
+      formatISTTime12(r.clock_in),
+      r.clock_out ? formatISTTime12(r.clock_out) : 'Pending',
+      durFormatted,
+      otFormatted
+    ]);
   });
 
-  csv += `\n\nHOLIDAYS THIS MONTH (${monthStr})\n`;
-  csv += `Date,Holiday Title\n`;
-  monthHolidays.forEach(h => {
-    csv += `${h.holiday_date},"${h.title}"\n`;
+  rows.push([]);
+  rows.push([]);
+
+  rows.push(['3. PUBLIC HOLIDAYS IN SELECTED RANGE']);
+  rows.push(['Date', 'Holiday Title', 'Overtime Rule']);
+  if (data.holidays.length > 0) {
+    data.holidays.forEach(h => rows.push([h.holiday_date, h.title, 'All Hours Counted as Overtime']));
+  } else {
+    rows.push(['-', 'No public holidays in this date range', 'Sundays Still Count as Rest Day Overtime']);
+  }
+
+  return rows;
+}
+
+async function exportSiteWorkbook() {
+  const data = await gatherReportData();
+  if (!data) return;
+
+  if (typeof XLSX === 'undefined') {
+    alert('Excel library still loading—falling back to CSV export.');
+    return exportCSV();
+  }
+
+  const wb = XLSX.utils.book_new();
+  const wsAll = XLSX.utils.aoa_to_sheet(buildRowsForScope(data, null, 'All Sites'));
+  XLSX.utils.book_append_sheet(wb, wsAll, 'All Sites');
+
+  const usedNames = new Set(['All Sites']);
+  data.sites.forEach(site => {
+    let sheetName =
+      String(site.name || 'Site')
+        .replace(/[\\/?*[\]:]/g, '')
+        .trim()
+        .slice(0, 28) || 'Site';
+    let counter = 2;
+    while (usedNames.has(sheetName)) {
+      sheetName = `${sheetName.slice(0, 25)}_${counter++}`;
+    }
+    usedNames.add(sheetName);
+
+    const wsSite = XLSX.utils.aoa_to_sheet(buildRowsForScope(data, site.id, site.name));
+    XLSX.utils.book_append_sheet(wb, wsSite, sheetName);
   });
 
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  XLSX.writeFile(wb, `KS_Attendance_${data.startDate}_to_${data.endDate}.xlsx`);
+}
+
+function csvCell(val) {
+  const str = val === null || val === undefined ? '' : String(val);
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+async function exportCSV() {
+  const data = await gatherReportData();
+  if (!data) return;
+
+  const lines = [];
+  buildRowsForScope(data, null, 'All Sites').forEach(r => lines.push(r.map(csvCell).join(',')));
+
+  data.sites.forEach(site => {
+    lines.push('');
+    lines.push('');
+    buildRowsForScope(data, site.id, site.name).forEach(r => lines.push(r.map(csvCell).join(',')));
+  });
+
+  const csvContent = '\uFEFF' + lines.join('\r\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `KS_Attendance_Summary_${monthStr}.csv`;
+  a.download = `KS_Attendance_${data.startDate}_to_${data.endDate}.csv`;
   a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
