@@ -23,19 +23,19 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Configure Bubblewrap JDK & Android SDK paths
+      - name: Set up Android SDK for Bubblewrap
         run: |
-          SDK_PATH="/usr/local/lib/android/sdk"
-          if [ ! -e "$SDK_PATH/cmdline-tools/latest" ]; then
-            LATEST_DIR=$(ls -1 "$SDK_PATH/cmdline-tools" | head -n 1)
-            sudo ln -sfn "$SDK_PATH/cmdline-tools/$LATEST_DIR" "$SDK_PATH/cmdline-tools/latest"
-          fi
-          yes | "$SDK_PATH/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          SDK_DIR="$HOME/android-sdk"
+          mkdir -p "$SDK_DIR/cmdline-tools"
+          curl -sSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdtools.zip
+          unzip -q /tmp/cmdtools.zip -d "$SDK_DIR/cmdline-tools"
+          mv "$SDK_DIR/cmdline-tools/cmdline-tools" "$SDK_DIR/cmdline-tools/latest"
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
           mkdir -p ~/.bubblewrap
           cat << EOF > ~/.bubblewrap/config.json
           {
             "jdkPath": "$JAVA_HOME",
-            "androidSdkPath": "$SDK_PATH"
+            "androidSdkPath": "$SDK_DIR"
           }
           EOF
 
