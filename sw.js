@@ -1,10 +1,11 @@
-const CACHE_NAME = 'ks-electro-v2';
+const CACHE_NAME = 'ks-electro-v4';
 const ASSETS = [
   './',
   './index.html',
   './app.js',
   './manifest.json',
-  './icon.jpg'
+  './icon-192.png',
+  './icon-512.png'
 ];
 
 self.addEventListener('install', event => {
@@ -28,4 +29,14 @@ self.addEventListener('fetch', event => {
   event.respondWith(
     fetch(event.request).catch(() => caches.match(event.request))
   );
+});
+
+self.addEventListener('sync', event => {
+  if (event.tag === 'ks-punch-sync') {
+    event.waitUntil(
+      self.clients.matchAll({ includeUncontrolled: true }).then(clients => {
+        clients.forEach(client => client.postMessage({ type: 'SYNC_PUNCH_QUEUE' }));
+      })
+    );
+  }
 });

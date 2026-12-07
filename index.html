@@ -9,8 +9,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>KS Electro Solutions — Field &amp; Site Attendance</title>
   <link rel="manifest" href="./manifest.json" />
-  <link rel="icon" type="image/jpeg" href="./icon.jpg" />
-  <link rel="apple-touch-icon" href="./icon.jpg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
     * {
@@ -52,7 +52,7 @@
     <header class="sticky top-0 z-30 flex items-center justify-between gap-2 py-3 mb-4 bg-[#0b1120]/95 backdrop-blur border-b border-slate-800">
       <div class="flex items-center gap-3 min-w-0">
         <div class="relative shrink-0">
-          <img src="./icon.jpg" alt="KS Electro Solutions" class="w-10 h-10 rounded-xl object-cover bg-white p-0.5 ring-1 ring-cyan-400/40" />
+          <img src="./icon-192.png" alt="KS Electro Solutions" class="w-10 h-10 rounded-xl object-cover bg-white p-0.5 ring-1 ring-cyan-400/40" />
           <span class="w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ring-[#0b1120] absolute -bottom-0.5 -right-0.5"></span>
         </div>
         <div class="min-w-0">
@@ -79,7 +79,7 @@
     <section id="uiLoginScreen" class="my-auto bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
       <div class="flex flex-col items-center text-center pb-5 mb-5 border-b border-slate-800">
         <div class="w-16 h-16 rounded-2xl bg-white p-1 ring-2 ring-cyan-400/40 mb-3">
-          <img src="./icon.jpg" alt="KS Electro Solutions Logo" class="w-full h-full rounded-xl object-cover" />
+          <img src="./icon-192.png" alt="KS Electro Solutions Logo" class="w-full h-full rounded-xl object-cover" />
         </div>
         <p class="text-[11px] font-bold uppercase tracking-widest text-amber-400">⚡ KS Electro Solutions</p>
         <h1 class="text-lg font-extrabold text-white mt-1">Site Attendance Sign In</h1>
@@ -661,32 +661,47 @@
               <input id="uiSiteEnd" type="time" value="17:00" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
             </div>
           </div>
-          <div class="grid grid-cols-2 gap-2">
-            <div>
-              <label class="block text-[11px] text-slate-400 mb-1">Auto Clock-Out (24h)</label>
-              <input id="uiSiteAutoOut" type="time" value="20:00" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
-            </div>
-            <div class="flex items-end pb-2">
-              <label class="flex items-center gap-2 text-xs text-slate-300">
-                <input id="uiSiteNextDay" type="checkbox" class="rounded bg-slate-900 border-slate-700" />
-                <span>Next Day</span>
-              </label>
-            </div>
-          </div>
-          <div class="grid grid-cols-2 gap-2">
-            <div>
-              <label class="block text-[11px] text-slate-400 mb-1">Radius (m)</label>
-              <input id="uiSiteRadius" type="number" value="150" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
-            </div>
-            <div>
-              <label class="block text-[11px] text-slate-400 mb-1">Early/Late Window</label>
-              <select id="uiSiteFlex" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white">
-                <option value="60" selected>±60m</option>
-                <option value="30">±30m</option>
-                <option value="15">±15m</option>
-              </select>
+
+          <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 space-y-2">
+            <label class="flex items-center justify-between gap-2 text-xs font-bold text-cyan-300">
+              <span>Enforce Early/Late Entry Window</span>
+              <input id="uiSiteEnforceWindow" type="checkbox" checked class="rounded bg-slate-900 border-slate-700" />
+            </label>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1">Early/Late Window</label>
+                <select id="uiSiteFlex" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white">
+                  <option value="60" selected>±60m</option>
+                  <option value="30">±30m</option>
+                  <option value="15">±15m</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1">Radius (m)</label>
+                <input id="uiSiteRadius" type="number" value="150" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white" />
+              </div>
             </div>
           </div>
+
+          <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 space-y-2">
+            <label class="flex items-center justify-between gap-2 text-xs font-bold text-amber-300">
+              <span>Enable Auto Clock-Out</span>
+              <input id="uiSiteAutoOutEnabled" type="checkbox" checked class="rounded bg-slate-900 border-slate-700" />
+            </label>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1">Auto Clock-Out (24h)</label>
+                <input id="uiSiteAutoOut" type="time" value="20:00" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white" />
+              </div>
+              <div class="flex items-end pb-2">
+                <label class="flex items-center gap-2 text-xs text-slate-300">
+                  <input id="uiSiteNextDay" type="checkbox" class="rounded bg-slate-900 border-slate-700" />
+                  <span>Next Day</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
           <div class="grid grid-cols-2 gap-2">
             <div>
               <label class="block text-[11px] text-slate-400 mb-1">OT Grace (m)</label>
@@ -827,6 +842,11 @@
         </div>
       </div>
 
+      <label class="flex items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-cyan-300">
+        <span>Enforce Early/Late Entry Window</span>
+        <input id="uiEditSiteEnforceWindow" type="checkbox" class="rounded bg-slate-900 border-slate-700" />
+      </label>
+
       <div class="grid grid-cols-2 gap-2">
         <div>
           <label class="block text-[11px] text-slate-400 mb-1">Shift Start</label>
@@ -837,6 +857,11 @@
           <input id="uiEditSiteEnd" type="time" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
         </div>
       </div>
+
+      <label class="flex items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-amber-300">
+        <span>Enable Auto Clock-Out</span>
+        <input id="uiEditSiteAutoOutEnabled" type="checkbox" class="rounded bg-slate-900 border-slate-700" />
+      </label>
 
       <div class="grid grid-cols-2 gap-2">
         <div>

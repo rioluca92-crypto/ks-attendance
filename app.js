@@ -1,4 +1,3 @@
-
 // === REPLACE WITH YOUR SUPABASE CREDENTIALS ===
 const SUPABASE_URL = 'https://uqrzeslpnuylhtntbkrq.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_B9di6WIsE9MWG8x2k7ndrg_L8kPztze';
@@ -132,6 +131,20 @@ function extractIST_HHMM(isoStr) {
   return `${parts.find(p => p.type === 'hour').value}:${parts.find(p => p.type === 'minute').value}`;
 }
 
+function isEarlyLateWindowEnforced(loc) {
+  if (!loc) return true;
+  if (typeof loc.enforce_entry_window === 'boolean') return loc.enforce_entry_window;
+  if (typeof loc.entry_window_enabled === 'boolean') return loc.entry_window_enabled;
+  return true;
+}
+
+function isAutoClockOutEnabled(loc) {
+  if (!loc) return true;
+  if (typeof loc.auto_clock_out_enabled === 'boolean') return loc.auto_clock_out_enabled;
+  if (typeof loc.enable_auto_clock_out === 'boolean') return loc.enable_auto_clock_out;
+  return true;
+}
+
 function getFlexWindowMinutes(loc) {
   const parsed = parseInt(loc?.flex_minutes ?? loc?.grace_minutes ?? MAX_EARLY_LATE_MINS, 10);
   if (Number.isNaN(parsed) || parsed <= 0) return MAX_EARLY_LATE_MINS;
@@ -190,8 +203,15 @@ function buildHolidayMapForSite(holidays = [], siteId = null) {
 
 function validateEarlyLateClockIn(workDateStr, nowMs, location) {
   if (!location?.shift_start) return { ok: true, label: 'Present' };
-  const flexMins = getFlexWindowMinutes(location);
   const startMs = new Date(buildISTTimestamp(workDateStr, location.shift_start)).getTime();
+
+  if (!isEarlyLateWindowEnforced(location)) {
+    if (nowMs < startMs) return { ok: true, label: 'Present (Early In)' };
+    if (nowMs > startMs) return { ok: true, label: 'Late' };
+    return { ok: true, label: 'Present' };
+  }
+
+  const flexMins = getFlexWindowMinutes(location);
   const earliestMs = startMs - flexMins * 60000;
   const latestMs = startMs + flexMins * 60000;
 
@@ -416,11 +436,12 @@ async function runAutoClockOutCheck() {
     const now = new Date();
     const { data: openLogs, error } = await db
       .from('attendance_logs')
-      .select('*, locations(shift_start, shift_end, auto_clock_out, auto_clock_out_next_day)')
+      .select('*, locations(*)')
       .is('clock_out', null);
 
     if (error || !openLogs?.length) return;
     for (const log of openLogs) {
+      if (!isAutoClockOutEnabled(log.locations)) continue;
       const autoOutMs = computeAutoClockOutMs(log.work_date, log.locations);
       if (now.getTime() >= autoOutMs) {
         const inMs = new Date(log.clock_in).getTime();
@@ -1052,8 +1073,9 @@ async function loadEmployeeDashboard() {
 
   if (currentLocation) {
     const autoOut = getAutoClockOutTime(currentLocation).slice(0, 5);
+    const autoOutText = isAutoClockOutEnabled(currentLocation) ? `Auto-Out ${formatShiftTime12(autoOut)}` : 'Auto-Out Off';
     document.getElementById('uiEmpSiteMeta').innerText =
-      `${currentLocation.name} • ${formatShiftTime12(currentLocation.shift_start)}–${formatShiftTime12(currentLocation.shift_end)} • Auto-Out ${formatShiftTime12(autoOut)}`;
+      `${currentLocation.name} • ${formatShiftTime12(currentLocation.shift_start)}–${formatShiftTime12(currentLocation.shift_end)} • ${autoOutText}`;
   }
 
   initEmployeeMap();
@@ -1763,11 +1785,15 @@ async function buildEmployeeRangeRows(startDate, endDate) {
     }
   });
 
+  const presentScore = fullDays + halfDays * 0.5;
+  const totalPaidDays = presentScore + holidayCount + sundayCount;
+
   return {
     entries,
     fullDays,
     halfDays,
-    presentScore: fullDays + halfDays * 0.5,
+    presentScore,
+    totalPaidDays,
     leaveDays,
     sundayCount,
     holidayCount,
@@ -1797,7 +1823,7 @@ function renderPrintableSheet(title, startDate, endDate, report) {
     @page{size:A4 landscape;margin:12mm;}
     body{font-family:system-ui,-apple-system,sans-serif;color:#0f172a;font-size:11px;margin:0;}
     .hdr{display:flex;justify-content:space-between;align-items:center;background:#0f172a;color:#fff;padding:12px 16px;border-radius:8px;margin-bottom:10px;}
-    .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px;}
+    .kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:10px;}
     .kpi{border:1px solid #cbd5e1;border-radius:8px;padding:8px;background:#f8fafc;}
     .kpi b{display:block;font-size:14px;margin-top:2px;}
     table{width:100%;border-collapse:collapse;border:1px solid #334155;}
@@ -1810,6 +1836,7 @@ function renderPrintableSheet(title, startDate, endDate, report) {
   </div>
   <div class="kpis">
     <div class="kpi"><span>Present</span><b>${report.presentScore}</b></div>
+    <div class="kpi"><span>Total Paid</span><b>${report.totalPaidDays}</b></div>
     <div class="kpi"><span>Leave</span><b>${report.leaveDays}</b></div>
     <div class="kpi"><span>Worked</span><b>${report.totalWorkedStr}</b></div>
     <div class="kpi"><span>Overtime</span><b>${report.totalOtStr}</b></div>
@@ -1845,6 +1872,9 @@ async function exportMyAttendanceReport() {
     ...report.entries.map(r => [r.dateStr, r.dayLabel, r.status, r.firstIn, r.lastOut, r.workedStr, r.otStr]),
     [],
     ['Present Days', report.presentScore],
+    ['Holidays', report.holidayCount],
+    ['Sundays', report.sundayCount],
+    ['Total Paid Days', report.totalPaidDays],
     ['Leave Days', report.leaveDays],
     ['Total Worked', report.totalWorkedStr],
     ['Total OT', report.totalOtStr]
@@ -1877,6 +1907,9 @@ async function exportSupervisorAttendanceXLSX() {
     ...report.entries.map(r => [r.dateStr, r.dayLabel, r.status, r.firstIn, r.lastOut, r.workedStr, r.otStr]),
     [],
     ['Present Days', report.presentScore],
+    ['Holidays', report.holidayCount],
+    ['Sundays', report.sundayCount],
+    ['Total Paid Days', report.totalPaidDays],
     ['Leave Days', report.leaveDays],
     ['Total Worked', report.totalWorkedStr],
     ['Total OT', report.totalOtStr]
@@ -2183,7 +2216,7 @@ async function loadAdminDashboard() {
 
   const [{ data: staff }, { data: logs }, { data: sites }, { data: holidays }] = await Promise.all([
     db.from('employees').select('*, locations(name)').order('emp_code', { ascending: true }),
-    db.from('attendance_logs').select('*, employees(full_name, emp_code, role), locations(name, shift_end, auto_clock_out, auto_clock_out_next_day, ot_grace_minutes, half_day_minutes)').eq('work_date', today),
+    db.from('attendance_logs').select('*, employees(full_name, emp_code, role), locations(*)').eq('work_date', today),
     db.from('locations').select('*'),
     db.from('holidays').select('*').order('holiday_date', { ascending: true })
   ]);
@@ -2231,12 +2264,14 @@ async function loadAdminDashboard() {
   document.getElementById('uiSitesList').innerHTML = adminSitesCache
     .map(s => {
       const autoOut = getAutoClockOutTime(s).slice(0, 5);
+      const autoOutLabel = isAutoClockOutEnabled(s) ? `Auto-Out ${formatShiftTime12(autoOut)}` : 'Auto-Out Off';
+      const winLabel = isEarlyLateWindowEnforced(s) ? `±${getFlexWindowMinutes(s)}m` : 'Window Off';
       return `
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2 text-xs">
         <div>
           <p class="font-bold text-white">${s.name}</p>
           <p class="text-[11px] text-cyan-300 mt-0.5">${s.latitude != null ? `${Number(s.latitude).toFixed(5)}, ${Number(s.longitude).toFixed(5)} • ${s.radius_meters || 150}m` : 'No GPS'}</p>
-          <p class="text-[11px] text-slate-400">Shift ${formatShiftTime12(s.shift_start)}–${formatShiftTime12(s.shift_end)} • Auto-Out ${formatShiftTime12(autoOut)} • ±${getFlexWindowMinutes(s)}m</p>
+          <p class="text-[11px] text-slate-400">Shift ${formatShiftTime12(s.shift_start)}–${formatShiftTime12(s.shift_end)} • ${autoOutLabel} • ${winLabel}</p>
         </div>
         <div class="flex gap-1.5 shrink-0">
           <button onclick="editLocation('${s.id}')" class="bg-slate-800 hover:bg-slate-700 text-cyan-300 px-2.5 py-1 rounded-lg font-semibold">Edit</button>
@@ -2278,7 +2313,10 @@ async function addLocation() {
     return alert('Enter valid 24h times (HH:MM).');
   }
 
-  await db.from('locations').insert({
+  const enforceEntryWindow = Boolean(document.getElementById('uiSiteEnforceWindow')?.checked);
+  const autoClockOutEnabled = Boolean(document.getElementById('uiSiteAutoOutEnabled')?.checked);
+
+  const payload = {
     name: document.getElementById('uiSiteName').value.trim(),
     latitude: parseFloat(document.getElementById('uiSiteLat').value),
     longitude: parseFloat(document.getElementById('uiSiteLng').value),
@@ -2287,10 +2325,21 @@ async function addLocation() {
     shift_end: shiftEnd,
     auto_clock_out: autoClockOut,
     auto_clock_out_next_day: Boolean(document.getElementById('uiSiteNextDay').checked),
+    auto_clock_out_enabled: autoClockOutEnabled,
+    enforce_entry_window: enforceEntryWindow,
     ot_grace_minutes: Math.max(0, Math.min(120, parseInt(document.getElementById('uiSiteGrace').value || '30', 10) || 30)),
     half_day_minutes: Math.max(30, Math.min(720, parseInt(document.getElementById('uiSiteHalfDay').value || '240', 10) || 240)),
     flex_minutes: Math.max(1, Math.min(MAX_EARLY_LATE_MINS, parseInt(document.getElementById('uiSiteFlex').value || '60', 10) || MAX_EARLY_LATE_MINS))
-  });
+  };
+
+  let { error } = await db.from('locations').insert(payload);
+  if (error && /column/i.test(error.message || '')) {
+    const fallbackPayload = { ...payload };
+    delete fallbackPayload.auto_clock_out_enabled;
+    delete fallbackPayload.enforce_entry_window;
+    ({ error } = await db.from('locations').insert(fallbackPayload));
+  }
+  if (error) return alert(error.message);
   loadAdminDashboard();
 }
 
@@ -2338,8 +2387,10 @@ async function editLocation(id) {
   document.getElementById('uiEditSiteLng').value = site.longitude ?? '';
   document.getElementById('uiEditSiteRadius').value = site.radius_meters ?? 150;
   document.getElementById('uiEditSiteFlex').value = getFlexWindowMinutes(site);
+  document.getElementById('uiEditSiteEnforceWindow').checked = isEarlyLateWindowEnforced(site);
   document.getElementById('uiEditSiteStart').value = (site.shift_start || '09:00').slice(0, 5);
   document.getElementById('uiEditSiteEnd').value = (site.shift_end || '17:00').slice(0, 5);
+  document.getElementById('uiEditSiteAutoOutEnabled').checked = isAutoClockOutEnabled(site);
   document.getElementById('uiEditSiteAutoOut').value = getAutoClockOutTime(site).slice(0, 5);
   document.getElementById('uiEditSiteNextDay').checked = Boolean(site.auto_clock_out_next_day);
   document.getElementById('uiEditSiteGrace').value = getOtGraceMinutes(site);
@@ -2375,22 +2426,29 @@ async function saveEditedLocation() {
     return alert('Check site name, coordinates, and radius.');
   }
 
-  const { error } = await db
-    .from('locations')
-    .update({
-      name,
-      latitude: latVal,
-      longitude: lngVal,
-      radius_meters: radiusVal,
-      shift_start: shiftStart,
-      shift_end: shiftEnd,
-      auto_clock_out: autoClockOut,
-      auto_clock_out_next_day: Boolean(document.getElementById('uiEditSiteNextDay').checked),
-      ot_grace_minutes: Math.max(0, Math.min(120, parseInt(document.getElementById('uiEditSiteGrace').value || '30', 10) || 30)),
-      half_day_minutes: Math.max(30, Math.min(720, parseInt(document.getElementById('uiEditSiteHalfDay').value || '240', 10) || 240)),
-      flex_minutes: Math.max(1, Math.min(MAX_EARLY_LATE_MINS, parseInt(document.getElementById('uiEditSiteFlex').value || '60', 10) || MAX_EARLY_LATE_MINS))
-    })
-    .eq('id', id);
+  const updatePayload = {
+    name,
+    latitude: latVal,
+    longitude: lngVal,
+    radius_meters: radiusVal,
+    shift_start: shiftStart,
+    shift_end: shiftEnd,
+    auto_clock_out: autoClockOut,
+    auto_clock_out_next_day: Boolean(document.getElementById('uiEditSiteNextDay').checked),
+    auto_clock_out_enabled: Boolean(document.getElementById('uiEditSiteAutoOutEnabled')?.checked),
+    enforce_entry_window: Boolean(document.getElementById('uiEditSiteEnforceWindow')?.checked),
+    ot_grace_minutes: Math.max(0, Math.min(120, parseInt(document.getElementById('uiEditSiteGrace').value || '30', 10) || 30)),
+    half_day_minutes: Math.max(30, Math.min(720, parseInt(document.getElementById('uiEditSiteHalfDay').value || '240', 10) || 240)),
+    flex_minutes: Math.max(1, Math.min(MAX_EARLY_LATE_MINS, parseInt(document.getElementById('uiEditSiteFlex').value || '60', 10) || MAX_EARLY_LATE_MINS))
+  };
+
+  let { error } = await db.from('locations').update(updatePayload).eq('id', id);
+  if (error && /column/i.test(error.message || '')) {
+    const fallbackUpdate = { ...updatePayload };
+    delete fallbackUpdate.auto_clock_out_enabled;
+    delete fallbackUpdate.enforce_entry_window;
+    ({ error } = await db.from('locations').update(fallbackUpdate).eq('id', id));
+  }
 
   if (error) return alert(error.message);
   closeEditSiteModal();
@@ -2587,7 +2645,14 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
   aoa.push(rHeaderSub);
 
   const firstDataRowIdx = 4;
-  const stats = displayStaff.map(() => ({ fullDays: 0, halfDays: 0, absentDays: 0, totalOtMins: 0 }));
+  const stats = displayStaff.map(() => ({
+    fullDays: 0,
+    halfDays: 0,
+    absentDays: 0,
+    holidayCount: siteHolidayCount,
+    sundayCount: data.sundayCount,
+    totalOtMins: 0
+  }));
 
   data.allDates.forEach(dateStr => {
     const row = new Array(totalCols).fill('');
@@ -2656,7 +2721,12 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
 
   addSummaryRow('Present Days', idx => stats[idx].fullDays + stats[idx].halfDays * 0.5, null);
   addSummaryRow('Absent Days', idx => stats[idx].absentDays, null);
-  addSummaryRow('Sun & Holidays', () => data.sundayCount + siteHolidayCount, null);
+  addSummaryRow('Sun & Holidays', idx => stats[idx].sundayCount + stats[idx].holidayCount, null);
+  addSummaryRow(
+    'Total Paid Days',
+    idx => stats[idx].fullDays + stats[idx].halfDays * 0.5 + stats[idx].holidayCount + stats[idx].sundayCount,
+    null
+  );
   addSummaryRow(
     'Total OT',
     idx => (forCsv ? formatDurationHHMM(stats[idx].totalOtMins) : minutesToExcelDayFraction(stats[idx].totalOtMins)),
@@ -2680,20 +2750,30 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
 
 function buildPayrollSummarySheet(data, items) {
   const aoa = [
-    ['KS ELECTRO SOLUTIONS — PAYROLL SUMMARY', '', '', '', '', '', ''],
-    ['Emp Code', 'Name', 'Role', 'Site', 'Present', 'Absent', 'Total OT']
+    ['KS ELECTRO SOLUTIONS — PAYROLL SUMMARY', '', '', '', '', '', '', '', ''],
+    ['Emp Code', 'Name', 'Role', 'Site', 'Present Days', 'Holidays', 'Sundays', 'Total Paid', 'Total OT']
   ];
-  const merges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 6 } }];
-  items.forEach(({ emp, siteName, st }) => {
+  const merges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 8 } }];
+  items.forEach(({ emp, siteName, st }, idx) => {
+    const rowNum = idx + 3;
+    const presentDays = st.fullDays + st.halfDays * 0.5;
+    const holidaysCount = st.holidayCount ?? data.holidayCount;
+    const sundaysCount = st.sundayCount ?? data.sundayCount;
+    const totalPaid = presentDays + holidaysCount + sundaysCount;
     aoa.push([
       emp.emp_code,
       emp.full_name,
       getRoleLabel(emp.role),
       siteName,
-      st.fullDays + st.halfDays * 0.5,
-      st.absentDays,
+      presentDays,
+      holidaysCount,
+      sundaysCount,
+      totalPaid,
       minutesToExcelDayFraction(st.totalOtMins)
     ]);
+    const paidCellAddr = XLSX.utils.encode_cell({ r: rowNum - 1, c: 7 });
+    aoa[rowNum - 1][7] = { t: 'n', v: totalPaid, f: `E${rowNum}+F${rowNum}+G${rowNum}` };
+    void paidCellAddr;
   });
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!merges'] = merges;
@@ -2729,7 +2809,20 @@ async function exportSiteWorkbook() {
     const { ws, stats } = buildStyledMatrixSheet(data, site.id, site.name, { forCsv: false });
     addSheet(ws, site.name);
     const scoped = site.id ? data.staff.filter(e => e.assigned_location_id === site.id) : data.staff;
-    scoped.forEach((emp, i) => metrics.push({ emp, siteName: site.name, st: stats[i] || { fullDays: 0, halfDays: 0, absentDays: 0, totalOtMins: 0 } }));
+    scoped.forEach((emp, i) =>
+      metrics.push({
+        emp,
+        siteName: site.name,
+        st: stats[i] || {
+          fullDays: 0,
+          halfDays: 0,
+          absentDays: 0,
+          holidayCount: data.holidayCount,
+          sundayCount: data.sundayCount,
+          totalOtMins: 0
+        }
+      })
+    );
   });
 
   XLSX.utils.book_append_sheet(wb, buildPayrollSummarySheet(data, metrics), 'Payroll Summary');
