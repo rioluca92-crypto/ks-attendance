@@ -1802,46 +1802,134 @@ async function buildEmployeeRangeRows(startDate, endDate) {
   };
 }
 
+// === OFFICIAL STYLING HELPERS FOR XLSX, CSV & PDF ===
+const EXCEL_STYLES = {
+  bannerFill: { fgColor: { rgb: '0F172A' } },
+  subBannerFill: { fgColor: { rgb: '1E293B' } },
+  headerFill: { fgColor: { rgb: '0C4A6E' } },
+  subHeaderFill: { fgColor: { rgb: '164E63' } },
+  zebraFill: { fgColor: { rgb: 'F8FAFC' } },
+  whiteFill: { fgColor: { rgb: 'FFFFFF' } },
+  sundayFill: { fgColor: { rgb: 'F1F5F9' } },
+  holidayFill: { fgColor: { rgb: 'FEF3C7' } },
+  absentFill: { fgColor: { rgb: 'FFE4E6' } },
+  summaryFill: { fgColor: { rgb: 'E0F2FE' } },
+  paidFill: { fgColor: { rgb: 'DCFCE7' } },
+  thinBorder: {
+    top: { style: 'thin', color: { rgb: 'CBD5E1' } },
+    bottom: { style: 'thin', color: { rgb: 'CBD5E1' } },
+    left: { style: 'thin', color: { rgb: 'CBD5E1' } },
+    right: { style: 'thin', color: { rgb: 'CBD5E1' } }
+  },
+  headerBorder: {
+    top: { style: 'thin', color: { rgb: '082F49' } },
+    bottom: { style: 'medium', color: { rgb: '38BDF8' } },
+    left: { style: 'thin', color: { rgb: '082F49' } },
+    right: { style: 'thin', color: { rgb: '082F49' } }
+  },
+  summaryBorder: {
+    top: { style: 'thin', color: { rgb: '64748B' } },
+    bottom: { style: 'medium', color: { rgb: '0F172A' } },
+    left: { style: 'thin', color: { rgb: '94A3B8' } },
+    right: { style: 'thin', color: { rgb: '94A3B8' } }
+  }
+};
+
+function applyExcelCellStyle(ws, r, c, styleObj) {
+  const addr = XLSX.utils.encode_cell({ r, c });
+  if (!ws[addr]) ws[addr] = { t: 's', v: '' };
+  ws[addr].s = styleObj;
+}
+
 function renderPrintableSheet(title, startDate, endDate, report) {
   const rowsHtml = report.entries
-    .map(
-      r => `
-      <tr>
-        <td style="text-align:center;font-weight:700;">${r.dateStr}</td>
+    .map((r, idx) => {
+      const rowBg =
+        r.kind === 'holiday'
+          ? 'background:#fffbeb;'
+          : r.kind === 'leave'
+            ? 'background:#fff1f2;'
+            : idx % 2 === 1
+              ? 'background:#f8fafc;'
+              : 'background:#ffffff;';
+      const badgeColor =
+        r.kind === 'holiday'
+          ? 'background:#fef3c7;color:#92400e;border:1px solid #fcd34d;'
+          : r.kind === 'leave'
+            ? 'background:#ffe4e6;color:#9f1239;border:1px solid #fda4af;'
+            : r.kind === 'half'
+              ? 'background:#ffedd5;color:#9a3412;border:1px solid #fdba74;'
+              : r.kind === 'sunday'
+                ? 'background:#e2e8f0;color:#334155;border:1px solid #cbd5e1;'
+                : 'background:#dcfce7;color:#166534;border:1px solid #86efac;';
+
+      return `
+      <tr style="${rowBg}">
+        <td style="text-align:center;font-weight:700;white-space:nowrap;">${r.dateStr}</td>
         <td>${r.dayLabel}</td>
-        <td style="text-align:center;">${r.status}</td>
-        <td style="text-align:center;">${r.firstIn}</td>
-        <td style="text-align:center;">${r.lastOut}</td>
-        <td style="text-align:center;">${r.workedStr}</td>
-        <td style="text-align:center;font-weight:700;color:#0369a1;">${r.otStr}</td>
-      </tr>`
-    )
+        <td style="text-align:center;"><span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:9.5px;font-weight:700;${badgeColor}">${r.status}</span></td>
+        <td style="text-align:center;white-space:nowrap;">${r.firstIn}</td>
+        <td style="text-align:center;white-space:nowrap;">${r.lastOut}</td>
+        <td style="text-align:center;font-weight:600;white-space:nowrap;">${r.workedStr}</td>
+        <td style="text-align:center;font-weight:700;color:#0369a1;white-space:nowrap;">${r.otStr}</td>
+      </tr>`;
+    })
     .join('');
 
   const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"/><title>${title}</title>
   <style>
-    @page{size:A4 landscape;margin:12mm;}
-    body{font-family:system-ui,-apple-system,sans-serif;color:#0f172a;font-size:11px;margin:0;}
-    .hdr{display:flex;justify-content:space-between;align-items:center;background:#0f172a;color:#fff;padding:12px 16px;border-radius:8px;margin-bottom:10px;}
-    .kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:10px;}
-    .kpi{border:1px solid #cbd5e1;border-radius:8px;padding:8px;background:#f8fafc;}
-    .kpi b{display:block;font-size:14px;margin-top:2px;}
-    table{width:100%;border-collapse:collapse;border:1px solid #334155;}
-    th{background:#1e293b;color:#fff;padding:7px;border:1px solid #475569;font-size:10px;text-transform:uppercase;}
-    td{padding:6px 7px;border:1px solid #cbd5e1;font-size:10.5px;}
+    @page{size:A4 landscape;margin:11mm;}
+    body{font-family:'Segoe UI',system-ui,-apple-system,sans-serif;color:#0f172a;font-size:11px;margin:0;background:#fff;}
+    .hdr{display:flex;justify-content:space-between;align-items:center;background:linear-gradient(135deg,#0f172a 0%,#0c4a6e 100%);color:#fff;padding:13px 16px;border-radius:10px;border-bottom:3px solid #38bdf8;margin-bottom:11px;}
+    .hdr-sub{font-size:11px;color:#e0f2fe;margin-top:2px;}
+    .kpis{display:grid;grid-template-columns:repeat(7,1fr);gap:7px;margin-bottom:12px;}
+    .kpi{border:1px solid #cbd5e1;border-top:3px solid #0284c7;border-radius:8px;padding:7px 8px;background:#f8fafc;}
+    .kpi.paid{border-top-color:#16a34a;background:#f0fdf4;}
+    .kpi span{display:block;font-size:9.5px;font-weight:700;text-transform:uppercase;color:#475569;letter-spacing:0.03em;}
+    .kpi b{display:block;font-size:13.5px;font-weight:800;color:#0f172a;margin-top:2px;}
+    table{width:100%;border-collapse:collapse;border:1.5px solid #0f172a;}
+    th{background:#0f172a;color:#f8fafc;padding:7px 8px;border:1px solid #334155;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;}
+    td{padding:6px 8px;border:1px solid #cbd5e1;font-size:10.5px;}
+    .ftr{margin-top:10px;display:flex;justify-content:space-between;font-size:9.5px;color:#64748b;border-top:1px solid #e2e8f0;padding-top:6px;}
   </style></head><body>
   <div class="hdr">
-    <div><div style="font-size:15px;font-weight:800;">KS ELECTRO SOLUTIONS — ${title}</div><div style="font-size:11px;color:#cbd5e1;">${currentUser.full_name} (${currentUser.emp_code}) • ${currentLocation?.name || 'Site'}</div></div>
-    <div style="text-align:right;font-size:11px;">${formatDisplayDateDDMMYYYY(startDate)} – ${formatDisplayDateDDMMYYYY(endDate)}</div>
+    <div>
+      <div style="font-size:10px;font-weight:700;letter-spacing:0.08em;color:#7dd3fc;text-transform:uppercase;">Official Attendance &amp; Overtime Statement</div>
+      <div style="font-size:15px;font-weight:800;margin-top:1px;">KS ELECTRO SOLUTIONS — ${title}</div>
+      <div class="hdr-sub">${currentUser.full_name} (${currentUser.emp_code}) • Site: ${currentLocation?.name || 'Assigned Site'}</div>
+    </div>
+    <div style="text-align:right;">
+      <div style="font-size:10px;color:#bae6fd;text-transform:uppercase;font-weight:700;">Statement Period</div>
+      <div style="font-size:12px;font-weight:800;margin-top:2px;">${formatDisplayDateDDMMYYYY(startDate)} – ${formatDisplayDateDDMMYYYY(endDate)}</div>
+    </div>
   </div>
   <div class="kpis">
-    <div class="kpi"><span>Present</span><b>${report.presentScore}</b></div>
-    <div class="kpi"><span>Total Paid</span><b>${report.totalPaidDays}</b></div>
-    <div class="kpi"><span>Leave</span><b>${report.leaveDays}</b></div>
-    <div class="kpi"><span>Worked</span><b>${report.totalWorkedStr}</b></div>
-    <div class="kpi"><span>Overtime</span><b>${report.totalOtStr}</b></div>
+    <div class="kpi"><span>Present Days</span><b>${report.presentScore}</b></div>
+    <div class="kpi"><span>Holidays</span><b>${report.holidayCount}</b></div>
+    <div class="kpi"><span>Sundays</span><b>${report.sundayCount}</b></div>
+    <div class="kpi paid"><span>Total Paid</span><b>${report.totalPaidDays}</b></div>
+    <div class="kpi"><span>Leave Days</span><b>${report.leaveDays}</b></div>
+    <div class="kpi"><span>Total Worked</span><b>${report.totalWorkedStr}</b></div>
+    <div class="kpi"><span>Total OT</span><b>${report.totalOtStr}</b></div>
   </div>
-  <table><thead><tr><th>Date</th><th>Day</th><th>Status</th><th>In</th><th>Out</th><th>Worked</th><th>OT</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:12%;">Date</th>
+        <th style="width:20%;">Day / Occasion</th>
+        <th style="width:16%;">Status</th>
+        <th style="width:13%;">Clock In</th>
+        <th style="width:13%;">Clock Out</th>
+        <th style="width:13%;">Worked</th>
+        <th style="width:13%;">Overtime</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+  <div class="ftr">
+    <span>Formula: Total Paid Days = Present Days + Holidays + Sundays</span>
+    <span>KS Electro Solutions • IST Official Record</span>
+  </div>
   <script>window.onload=()=>setTimeout(()=>window.print(),150);<\/script></body></html>`;
 
   const win = window.open('', '_blank');
@@ -1850,37 +1938,104 @@ function renderPrintableSheet(title, startDate, endDate, report) {
   win.document.close();
 }
 
-async function exportMyAttendancePDF() {
-  const today = getISTDateString();
-  const startDate = document.getElementById('uiEmpRangeStart')?.value || `${today.slice(0, 7)}-01`;
-  const endDate = document.getElementById('uiEmpRangeEnd')?.value || today;
-  if (startDate > endDate) return showPunchToast('Invalid date range.');
-  const report = await buildEmployeeRangeRows(startDate, endDate);
-  renderPrintableSheet('ATTENDANCE SHEET', startDate, endDate, report);
+function buildOfficialSingleSheetRows(startDate, endDate, report) {
+  return [
+    ['KS ELECTRO SOLUTIONS — OFFICIAL ATTENDANCE & OVERTIME SHEET'],
+    [`Employee: ${currentUser.full_name} (${currentUser.emp_code})`, `Site: ${currentLocation?.name || 'Assigned Site'}`, `Period: ${formatDisplayDateDDMMYYYY(startDate)} to ${formatDisplayDateDDMMYYYY(endDate)}`],
+    [],
+    ['Date', 'Day / Occasion', 'Status', 'Clock In', 'Clock Out', 'Worked', 'Overtime'],
+    ...report.entries.map(r => [r.dateStr, r.dayLabel, r.status, r.firstIn, r.lastOut, r.workedStr, r.otStr]),
+    [],
+    ['Summary Metric', 'Value', 'Notes'],
+    ['Present Days', report.presentScore, 'Full = 1.0, Half Day = 0.5'],
+    ['Holidays', report.holidayCount, 'Applicable site/all-site holidays'],
+    ['Sundays', report.sundayCount, 'Sundays in selected range'],
+    ['Total Paid Days', report.totalPaidDays, 'Present Days + Holidays + Sundays'],
+    ['Leave Days', report.leaveDays, 'Unpunched working days'],
+    ['Total Worked', report.totalWorkedStr, 'Cumulative worked duration'],
+    ['Total OT', report.totalOtStr, 'Cumulative overtime duration']
+  ];
+}
+
+function styleOfficialSingleSheet(ws, totalRows) {
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 6 } },
+    { s: { r: 1, c: 2 }, e: { r: 1, c: 6 } }
+  ];
+  ws['!cols'] = [
+    { wch: 15 },
+    { wch: 24 },
+    { wch: 20 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 }
+  ];
+  ws['!rows'] = [{ hpt: 26 }, { hpt: 20 }, { hpt: 10 }, { hpt: 22 }];
+
+  for (let c = 0; c < 7; c++) {
+    applyExcelCellStyle(ws, 0, c, {
+      font: { bold: true, sz: 13, color: { rgb: 'FFFFFF' } },
+      fill: EXCEL_STYLES.bannerFill,
+      alignment: { horizontal: 'left', vertical: 'center' },
+      border: EXCEL_STYLES.headerBorder
+    });
+    applyExcelCellStyle(ws, 1, c, {
+      font: { bold: true, sz: 10, color: { rgb: '0F172A' } },
+      fill: { fgColor: { rgb: 'E2E8F0' } },
+      alignment: { horizontal: 'left', vertical: 'center' },
+      border: EXCEL_STYLES.thinBorder
+    });
+    applyExcelCellStyle(ws, 3, c, {
+      font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
+      fill: EXCEL_STYLES.headerFill,
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: EXCEL_STYLES.headerBorder
+    });
+  }
+
+  for (let r = 4; r < totalRows; r++) {
+    const label = String(ws[XLSX.utils.encode_cell({ r, c: 0 })]?.v || '');
+    const isSummaryHdr = label === 'Summary Metric';
+    const isPaidRow = label === 'Total Paid Days';
+    const isSummaryRow = ['Present Days', 'Holidays', 'Sundays', 'Total Paid Days', 'Leave Days', 'Total Worked', 'Total OT'].includes(label);
+
+    for (let c = 0; c < 7; c++) {
+      let fill = r % 2 === 1 ? EXCEL_STYLES.zebraFill : EXCEL_STYLES.whiteFill;
+      let bold = isPaidRow || c === 0;
+      let color = '0F172A';
+      if (isSummaryHdr) {
+        fill = EXCEL_STYLES.subHeaderFill;
+        bold = true;
+        color = 'FFFFFF';
+      } else if (isPaidRow) {
+        fill = EXCEL_STYLES.paidFill;
+        color = '14532D';
+      } else if (isSummaryRow) {
+        fill = EXCEL_STYLES.summaryFill;
+      }
+
+      applyExcelCellStyle(ws, r, c, {
+        font: { bold, sz: 10, color: { rgb: color } },
+        fill,
+        alignment: { horizontal: c === 1 || c === 2 ? 'left' : 'center', vertical: 'center' },
+        border: isSummaryRow || isSummaryHdr ? EXCEL_STYLES.summaryBorder : EXCEL_STYLES.thinBorder
+      });
+    }
+  }
 }
 
 async function exportMyAttendanceReport() {
+  if (typeof XLSX === 'undefined') return showPunchToast('Excel library unavailable.');
   const today = getISTDateString();
   const startDate = document.getElementById('uiEmpRangeStart')?.value || `${today.slice(0, 7)}-01`;
   const endDate = document.getElementById('uiEmpRangeEnd')?.value || today;
   if (startDate > endDate) return showPunchToast('Invalid date range.');
   const report = await buildEmployeeRangeRows(startDate, endDate);
-  const rows = [
-    [`KS ELECTRO SOLUTIONS — ${currentUser.full_name} (${currentUser.emp_code})`],
-    [`Period: ${startDate} to ${endDate}`],
-    ['Date', 'Day', 'Status', 'In', 'Out', 'Worked', 'OT'],
-    ...report.entries.map(r => [r.dateStr, r.dayLabel, r.status, r.firstIn, r.lastOut, r.workedStr, r.otStr]),
-    [],
-    ['Present Days', report.presentScore],
-    ['Holidays', report.holidayCount],
-    ['Sundays', report.sundayCount],
-    ['Total Paid Days', report.totalPaidDays],
-    ['Leave Days', report.leaveDays],
-    ['Total Worked', report.totalWorkedStr],
-    ['Total OT', report.totalOtStr]
-  ];
+  const rows = buildOfficialSingleSheetRows(startDate, endDate, report);
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(rows);
+  styleOfficialSingleSheet(ws, rows.length);
   XLSX.utils.book_append_sheet(wb, ws, 'Attendance');
   XLSX.writeFile(wb, `${currentUser.emp_code}_${startDate}_to_${endDate}.xlsx`);
 }
@@ -1895,29 +2050,27 @@ async function exportSupervisorAttendancePDF() {
 }
 
 async function exportSupervisorAttendanceXLSX() {
+  if (typeof XLSX === 'undefined') return showPunchToast('Excel library unavailable.');
   const today = getISTDateString();
   const startDate = document.getElementById('uiSupHistStart')?.value || `${today.slice(0, 7)}-01`;
   const endDate = document.getElementById('uiSupHistEnd')?.value || today;
   if (startDate > endDate) return showPunchToast('Invalid date range.');
   const report = await buildEmployeeRangeRows(startDate, endDate);
-  const rows = [
-    [`KS ELECTRO SOLUTIONS — ${currentUser.full_name} (${currentUser.emp_code})`],
-    [`Period: ${startDate} to ${endDate}`],
-    ['Date', 'Day', 'Status', 'In', 'Out', 'Worked', 'OT'],
-    ...report.entries.map(r => [r.dateStr, r.dayLabel, r.status, r.firstIn, r.lastOut, r.workedStr, r.otStr]),
-    [],
-    ['Present Days', report.presentScore],
-    ['Holidays', report.holidayCount],
-    ['Sundays', report.sundayCount],
-    ['Total Paid Days', report.totalPaidDays],
-    ['Leave Days', report.leaveDays],
-    ['Total Worked', report.totalWorkedStr],
-    ['Total OT', report.totalOtStr]
-  ];
+  const rows = buildOfficialSingleSheetRows(startDate, endDate, report);
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(rows);
+  styleOfficialSingleSheet(ws, rows.length);
   XLSX.utils.book_append_sheet(wb, ws, 'Supervisor Attendance');
   XLSX.writeFile(wb, `${currentUser.emp_code}_${startDate}_to_${endDate}.xlsx`);
+}
+
+async function exportMyAttendancePDF() {
+  const today = getISTDateString();
+  const startDate = document.getElementById('uiEmpRangeStart')?.value || `${today.slice(0, 7)}-01`;
+  const endDate = document.getElementById('uiEmpRangeEnd')?.value || today;
+  if (startDate > endDate) return showPunchToast('Invalid date range.');
+  const report = await buildEmployeeRangeRows(startDate, endDate);
+  renderPrintableSheet('ATTENDANCE SHEET', startDate, endDate, report);
 }
 
 async function openHistoryDrawer(initDates = true) {
@@ -1974,7 +2127,7 @@ async function openHistoryDrawer(initDates = true) {
       const holTitle = holMap.get(d);
       const isSun = isSundayDateStr(d);
       if (log) {
-        const ot = computeDayOvertimeMinutes(log, isSun || Boolean(holTitle));
+        const ot = log.clock_out ? computeDayOvertimeMinutes(log, isSun || Boolean(holTitle)) : 0;
         return `<div class="bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between"><div><p class="font-bold text-white">${formatDisplayDateDDMMYYYY(d)}</p><p class="text-[11px] text-slate-400">In: ${formatTime12Lower(log.clock_in)} • Out: ${log.clock_out ? formatTime12Lower(log.clock_out) : 'Active'}</p></div><span class="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-bold text-[10px]">OT ${formatDurationHHMM(ot)}</span></div>`;
       }
       if (holTitle) return `<div class="bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 flex justify-between text-amber-300"><span>${formatDisplayDateDDMMYYYY(d)}</span><span>${holTitle}</span></div>`;
@@ -2616,18 +2769,25 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
   const aoa = [];
   const merges = [];
   const formulaCells = new Map();
+  const dayRowMeta = [];
 
-  aoa.push(['KS ELECTRO SOLUTIONS — MONTHLY TIMESHEET', ...new Array(lastColIdx).fill('')]);
+  aoa.push(['KS ELECTRO SOLUTIONS — OFFICIAL MONTHLY TIMESHEET', ...new Array(lastColIdx).fill('')]);
   merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: lastColIdx } });
 
-  aoa.push(['Site:', siteLabel, 'Period:', `${formatDisplayDateDDMMYYYY(data.startDate)} - ${formatDisplayDateDDMMYYYY(data.endDate)}`, ...new Array(Math.max(0, totalCols - 4)).fill('')]);
+  const metaRow = new Array(totalCols).fill('');
+  metaRow[0] = 'Site:';
+  metaRow[1] = siteLabel;
+  metaRow[2] = 'Period:';
+  metaRow[3] = `${formatDisplayDateDDMMYYYY(data.startDate)} - ${formatDisplayDateDDMMYYYY(data.endDate)}`;
+  aoa.push(metaRow);
+  if (lastColIdx > 3) merges.push({ s: { r: 1, c: 3 }, e: { r: 1, c: lastColIdx } });
 
   const rHeaderTop = new Array(totalCols).fill('');
   const rHeaderSub = new Array(totalCols).fill('');
   rHeaderTop[0] = 'Date';
   rHeaderTop[1] = 'Day';
-  rHeaderSub[0] = 'Date';
-  rHeaderSub[1] = 'Day';
+  rHeaderSub[0] = 'DD/MM/YYYY';
+  rHeaderSub[1] = 'Weekday';
 
   displayStaff.forEach((emp, idx) => {
     const b = 2 + idx * colsPerEmp;
@@ -2639,7 +2799,7 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
   });
   if (siteTotalColIdx !== null) {
     rHeaderTop[siteTotalColIdx] = 'Site OT';
-    rHeaderSub[siteTotalColIdx] = 'OT';
+    rHeaderSub[siteTotalColIdx] = 'Total OT';
   }
   aoa.push(rHeaderTop);
   aoa.push(rHeaderSub);
@@ -2663,6 +2823,7 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
     const isSunOrHol = isSun || isHol;
     const isFuture = dateStr > data.todayStr;
     row[1] = isHol ? `Holiday (${holTitle})` : isSun ? 'Sunday' : getWeekdayName(dateStr);
+    dayRowMeta.push({ isHol, isSun, isAbsentDay: !isSunOrHol && !isFuture });
 
     let dailyOtMins = 0;
     displayStaff.forEach((emp, idx) => {
@@ -2702,6 +2863,7 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
   });
 
   const lastDataRowNum = Math.max(firstDataRowIdx + 1, aoa.length);
+  const summaryStartRowIdx = aoa.length;
   const addSummaryRow = (label, getter, formulaFn) => {
     const rIdx = aoa.length;
     const sRow = new Array(totalCols).fill('');
@@ -2737,25 +2899,131 @@ function buildStyledMatrixSheet(data, siteFilterId = null, siteLabel = 'All Site
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!merges'] = merges;
+
+  const cols = [{ wch: 13 }, { wch: 20 }];
+  displayStaff.forEach(() => {
+    cols.push({ wch: 11 }, { wch: 11 }, { wch: 10 });
+  });
+  if (siteTotalColIdx !== null) cols.push({ wch: 12 });
+  ws['!cols'] = cols;
+
+  ws['!rows'] = [
+    { hpt: 26 },
+    { hpt: 20 },
+    { hpt: 22 },
+    { hpt: 19 },
+    ...data.allDates.map(() => ({ hpt: 18 })),
+    { hpt: 20 },
+    { hpt: 20 },
+    { hpt: 20 },
+    { hpt: 22 },
+    { hpt: 22 }
+  ];
+
+  for (let c = 0; c < totalCols; c++) {
+    applyExcelCellStyle(ws, 0, c, {
+      font: { bold: true, sz: 13, color: { rgb: 'FFFFFF' } },
+      fill: EXCEL_STYLES.bannerFill,
+      alignment: { horizontal: 'left', vertical: 'center' },
+      border: EXCEL_STYLES.headerBorder
+    });
+    applyExcelCellStyle(ws, 1, c, {
+      font: { bold: c === 0 || c === 2, sz: 10, color: { rgb: '0F172A' } },
+      fill: { fgColor: { rgb: 'E2E8F0' } },
+      alignment: { horizontal: 'left', vertical: 'center' },
+      border: EXCEL_STYLES.thinBorder
+    });
+    applyExcelCellStyle(ws, 2, c, {
+      font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
+      fill: EXCEL_STYLES.headerFill,
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: EXCEL_STYLES.headerBorder
+    });
+    applyExcelCellStyle(ws, 3, c, {
+      font: { bold: true, sz: 9, color: { rgb: 'E0F2FE' } },
+      fill: EXCEL_STYLES.subHeaderFill,
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: EXCEL_STYLES.headerBorder
+    });
+  }
+
+  dayRowMeta.forEach((meta, i) => {
+    const r = firstDataRowIdx + i;
+    const baseFill = meta.isHol
+      ? EXCEL_STYLES.holidayFill
+      : meta.isSun
+        ? EXCEL_STYLES.sundayFill
+        : i % 2 === 1
+          ? EXCEL_STYLES.zebraFill
+          : EXCEL_STYLES.whiteFill;
+
+    for (let c = 0; c < totalCols; c++) {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      const val = ws[addr]?.v;
+      const isOtCol = c >= 2 && ((c - 2) % 3 === 2 || c === siteTotalColIdx);
+      let cellFill = baseFill;
+      if (val === 'A') cellFill = EXCEL_STYLES.absentFill;
+      else if (val === 'H') cellFill = EXCEL_STYLES.holidayFill;
+      else if (val === 'S') cellFill = EXCEL_STYLES.sundayFill;
+
+      applyExcelCellStyle(ws, r, c, {
+        font: { bold: c === 0 || c === siteTotalColIdx || val === 'A', sz: 9.5, color: { rgb: val === 'A' ? '9F1239' : '0F172A' } },
+        fill: cellFill,
+        alignment: { horizontal: c === 1 ? 'left' : 'center', vertical: 'center' },
+        numFmt: isOtCol ? '[h]:mm' : undefined,
+        border: EXCEL_STYLES.thinBorder
+      });
+    }
+  });
+
+  for (let r = summaryStartRowIdx; r < aoa.length; r++) {
+    const rowLabel = String(ws[XLSX.utils.encode_cell({ r, c: 0 })]?.v || '');
+    const isPaidRow = rowLabel === 'Total Paid Days';
+    const isOtSummary = rowLabel === 'Total OT';
+    for (let c = 0; c < totalCols; c++) {
+      const isSummaryOtCell = isOtSummary && c >= 2;
+      applyExcelCellStyle(ws, r, c, {
+        font: {
+          bold: true,
+          sz: 10,
+          color: { rgb: isPaidRow ? '14532D' : '0F172A' }
+        },
+        fill: isPaidRow ? EXCEL_STYLES.paidFill : EXCEL_STYLES.summaryFill,
+        alignment: { horizontal: c === 0 ? 'left' : 'center', vertical: 'center' },
+        numFmt: isSummaryOtCell ? '[h]:mm' : isPaidRow || rowLabel === 'Present Days' ? '0.0' : undefined,
+        border: EXCEL_STYLES.summaryBorder
+      });
+    }
+  }
+
   formulaCells.forEach((fStr, key) => {
     const [r, c] = key.split(',').map(Number);
     const addr = XLSX.utils.encode_cell({ r, c });
     if (ws[addr]) {
+      const prevStyle = ws[addr].s;
       ws[addr].f = fStr.replace(/^=/, '');
       ws[addr].t = 'n';
+      if (prevStyle) ws[addr].s = prevStyle;
     }
   });
+
   return { ws, stats };
 }
 
 function buildPayrollSummarySheet(data, items) {
   const aoa = [
-    ['KS ELECTRO SOLUTIONS — PAYROLL SUMMARY', '', '', '', '', '', '', '', ''],
+    ['KS ELECTRO SOLUTIONS — OFFICIAL PAYROLL SUMMARY', '', '', '', '', '', '', '', ''],
+    [`Period: ${formatDisplayDateDDMMYYYY(data.startDate)} to ${formatDisplayDateDDMMYYYY(data.endDate)}`, '', '', '', 'Formula: Total Paid = Present Days + Holidays + Sundays', '', '', '', ''],
     ['Emp Code', 'Name', 'Role', 'Site', 'Present Days', 'Holidays', 'Sundays', 'Total Paid', 'Total OT']
   ];
-  const merges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 8 } }];
+  const merges = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 8 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 3 } },
+    { s: { r: 1, c: 4 }, e: { r: 1, c: 8 } }
+  ];
+
   items.forEach(({ emp, siteName, st }, idx) => {
-    const rowNum = idx + 3;
+    const rowNum = idx + 4;
     const presentDays = st.fullDays + st.halfDays * 0.5;
     const holidaysCount = st.holidayCount ?? data.holidayCount;
     const sundaysCount = st.sundayCount ?? data.sundayCount;
@@ -2768,15 +3036,62 @@ function buildPayrollSummarySheet(data, items) {
       presentDays,
       holidaysCount,
       sundaysCount,
-      totalPaid,
+      { t: 'n', v: totalPaid, f: `E${rowNum}+F${rowNum}+G${rowNum}` },
       minutesToExcelDayFraction(st.totalOtMins)
     ]);
-    const paidCellAddr = XLSX.utils.encode_cell({ r: rowNum - 1, c: 7 });
-    aoa[rowNum - 1][7] = { t: 'n', v: totalPaid, f: `E${rowNum}+F${rowNum}+G${rowNum}` };
-    void paidCellAddr;
   });
+
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!merges'] = merges;
+  ws['!cols'] = [
+    { wch: 13 },
+    { wch: 24 },
+    { wch: 18 },
+    { wch: 22 },
+    { wch: 14 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 14 }
+  ];
+  ws['!rows'] = [{ hpt: 26 }, { hpt: 20 }, { hpt: 22 }, ...items.map(() => ({ hpt: 19 }))];
+
+  for (let c = 0; c < 9; c++) {
+    applyExcelCellStyle(ws, 0, c, {
+      font: { bold: true, sz: 13, color: { rgb: 'FFFFFF' } },
+      fill: EXCEL_STYLES.bannerFill,
+      alignment: { horizontal: 'left', vertical: 'center' },
+      border: EXCEL_STYLES.headerBorder
+    });
+    applyExcelCellStyle(ws, 1, c, {
+      font: { bold: true, sz: 9.5, color: { rgb: '0F172A' } },
+      fill: { fgColor: { rgb: 'E2E8F0' } },
+      alignment: { horizontal: 'left', vertical: 'center' },
+      border: EXCEL_STYLES.thinBorder
+    });
+    applyExcelCellStyle(ws, 2, c, {
+      font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
+      fill: EXCEL_STYLES.headerFill,
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: EXCEL_STYLES.headerBorder
+    });
+  }
+
+  for (let r = 3; r < aoa.length; r++) {
+    const zebra = r % 2 === 0 ? EXCEL_STYLES.zebraFill : EXCEL_STYLES.whiteFill;
+    for (let c = 0; c < 9; c++) {
+      const isPaidCol = c === 7;
+      const isOtCol = c === 8;
+      applyExcelCellStyle(ws, r, c, {
+        font: { bold: c === 0 || isPaidCol, sz: 10, color: { rgb: isPaidCol ? '14532D' : '0F172A' } },
+        fill: isPaidCol ? EXCEL_STYLES.paidFill : zebra,
+        alignment: { horizontal: c === 1 || c === 3 ? 'left' : 'center', vertical: 'center' },
+        numFmt: isOtCol ? '[h]:mm' : c === 4 || isPaidCol ? '0.0' : c === 5 || c === 6 ? '0' : undefined,
+        border: EXCEL_STYLES.thinBorder
+      });
+    }
+  }
+
   return ws;
 }
 
@@ -2834,11 +3149,64 @@ function csvCell(val) {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+function buildOfficialCsvRows(data, items, matrixAoa) {
+  const headerBlock = [
+    ['===================================================================='],
+    ['KS ELECTRO SOLUTIONS — OFFICIAL ATTENDANCE & PAYROLL REPORT'],
+    [`Period: ${formatDisplayDateDDMMYYYY(data.startDate)} to ${formatDisplayDateDDMMYYYY(data.endDate)}`, 'Rule: Total Paid = Present Days + Holidays + Sundays'],
+    ['===================================================================='],
+    [],
+    ['--- PAYROLL SUMMARY ---'],
+    ['Emp Code', 'Name', 'Role', 'Site', 'Present Days', 'Holidays', 'Sundays', 'Total Paid', 'Total OT']
+  ];
+
+  const payrollRows = items.map(({ emp, siteName, st }) => {
+    const presentDays = st.fullDays + st.halfDays * 0.5;
+    const holidaysCount = st.holidayCount ?? data.holidayCount;
+    const sundaysCount = st.sundayCount ?? data.sundayCount;
+    const totalPaid = presentDays + holidaysCount + sundaysCount;
+    return [
+      emp.emp_code,
+      emp.full_name,
+      getRoleLabel(emp.role),
+      siteName,
+      presentDays,
+      holidaysCount,
+      sundaysCount,
+      totalPaid,
+      formatDurationHHMM(st.totalOtMins)
+    ];
+  });
+
+  return [
+    ...headerBlock,
+    ...payrollRows,
+    [],
+    ['--- DAILY ATTENDANCE MATRIX ---'],
+    ...matrixAoa.slice(2)
+  ];
+}
+
 async function exportCSV() {
   const data = await gatherReportData();
   if (!data) return;
-  const { aoa } = buildStyledMatrixSheet(data, null, 'All Sites', { forCsv: true });
-  const csv = '\uFEFF' + aoa.map(r => r.map(csvCell).join(',')).join('\r\n');
+  const { aoa, stats } = buildStyledMatrixSheet(data, null, 'All Sites', { forCsv: true });
+  const siteById = new Map(data.sites.map(s => [s.id, s.name]));
+  const items = data.staff.map((emp, i) => ({
+    emp,
+    siteName: siteById.get(emp.assigned_location_id) || 'Unassigned',
+    st: stats[i] || {
+      fullDays: 0,
+      halfDays: 0,
+      absentDays: 0,
+      holidayCount: data.holidayCount,
+      sundayCount: data.sundayCount,
+      totalOtMins: 0
+    }
+  }));
+
+  const fullAoa = buildOfficialCsvRows(data, items, aoa);
+  const csv = '\uFEFF' + fullAoa.map(r => r.map(csvCell).join(',')).join('\r\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
