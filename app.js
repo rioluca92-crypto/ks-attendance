@@ -41,6 +41,64 @@ let supMap = null;
 let supUserMarker = null;
 let supSiteCircle = null;
 
+// === AUTOMATIC 180-DAY SELFIE CLEANUP ===
+async function autoCleanOldSelfies(days = 180) {
+  const lastRunKey = 'ks_last_selfie_cleanup';
+  const oneDayMs = 24 * 60 * 60 * 1000;
+  const lastRun = Number(localStorage.getItem(lastRunKey) || 0);
+
+  if (Date.now() - lastRun < oneDayMs) return;
+  localStorage.setItem(lastRunKey, String(Date.now()));
+
+  const cutoffMs = Date.now() - days * oneDayMs;
+  const { data: files, error } = await db.storage.from('selfies').list('', { limit: 1000 });
+  if (error || !files) return;
+
+  const expiredFiles = files
+    .filter(f => {
+      if (f.created_at) {
+        return new Date(f.created_at).getTime() < cutoffMs;
+      }
+      const datePrefix = f.name.slice(0, 10);
+      const parsed = Date.parse(datePrefix);
+      return !Number.isNaN(parsed) && parsed < cutoffMs;
+    })
+    .map(f => f.name);
+
+  if (expiredFiles.length > 0) {
+    await db.storage.from('selfies').remove(expiredFiles);
+  }
+}
+
+// === AUTOMATIC 3-YEAR ATTENDANCE LOGS CLEANUP ===
+function getCutoffDateYearsAgo(years = 3) {
+  const todayStr = getISTDateString();
+  const [y, m, d] = todayStr.split('-').map(Number);
+  const targetYear = y - years;
+  const maxDayInMonth = new Date(Date.UTC(targetYear, m, 0)).getUTCDate();
+  const safeDay = Math.min(d, maxDayInMonth);
+  return `${String(targetYear).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
+}
+
+async function autoCleanOldAttendanceLogs(years = 3) {
+  const lastRunKey = 'ks_last_logs_cleanup_3y';
+  const oneDayMs = 24 * 60 * 60 * 1000;
+  const lastRun = Number(localStorage.getItem(lastRunKey) || 0);
+
+  if (Date.now() - lastRun < oneDayMs) return;
+  localStorage.setItem(lastRunKey, String(Date.now()));
+
+  const cutoffDateStr = getCutoffDateYearsAgo(years);
+  const { error } = await db
+    .from('attendance_logs')
+    .delete()
+    .lt('work_date', cutoffDateStr);
+
+  if (error) {
+    console.warn('3-year attendance_logs cleanup skipped:', error.message);
+  }
+}
+
 // === ROLE & TIME HELPERS ===
 function normalizeRoleKey(roleVal) {
   const raw = String(roleVal || 'employee').trim().toLowerCase().replace(/[\s-]+/g, '_');
@@ -2361,6 +2419,11 @@ async function editClockEntry(logId) {
 }
 
 async function loadAdminDashboard() {
+  if (navigator.onLine) {
+    autoCleanOldSelfies(180).catch(() => {});
+    autoCleanOldAttendanceLogs(3).catch(() => {});
+  }
+
   const today = getISTDateString();
   const fromEl = document.getElementById('uiExportFrom');
   const toEl = document.getElementById('uiExportTo');
