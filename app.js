@@ -56,12 +56,17 @@ async function autoCleanOldSelfies(days = 180) {
 
   const expiredFiles = files
     .filter(f => {
+      const datePrefix = f.name.slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(datePrefix)) {
+        const parsed = Date.parse(`${datePrefix}T00:00:00Z`);
+        if (!Number.isNaN(parsed)) {
+          return parsed < cutoffMs;
+        }
+      }
       if (f.created_at) {
         return new Date(f.created_at).getTime() < cutoffMs;
       }
-      const datePrefix = f.name.slice(0, 10);
-      const parsed = Date.parse(datePrefix);
-      return !Number.isNaN(parsed) && parsed < cutoffMs;
+      return false;
     })
     .map(f => f.name);
 
@@ -1899,7 +1904,7 @@ function applyExcelCellStyle(ws, r, c, styleObj) {
   ws[addr].s = styleObj;
 }
 
-function renderPrintableSheet(title, startDate, endDate, report) {
+function buildPrintableSheetMarkup(title, startDate, endDate, report) {
   const rowsHtml = report.entries
     .map((r, idx) => {
       const rowBg =
@@ -1934,64 +1939,107 @@ function renderPrintableSheet(title, startDate, endDate, report) {
     })
     .join('');
 
+  return `
+  <div id="ksPdfRoot" style="font-family:'Segoe UI',system-ui,-apple-system,sans-serif;color:#0f172a;font-size:11px;background:#fff;padding:12px;">
+    <style>
+      #ksPdfRoot .hdr{display:flex;justify-content:space-between;align-items:center;background:linear-gradient(135deg,#0f172a 0%,#0c4a6e 100%);color:#fff;padding:13px 16px;border-radius:10px;border-bottom:3px solid #38bdf8;margin-bottom:11px;}
+      #ksPdfRoot .hdr-sub{font-size:11px;color:#e0f2fe;margin-top:2px;}
+      #ksPdfRoot .kpis{display:grid;grid-template-columns:repeat(7,1fr);gap:7px;margin-bottom:12px;}
+      #ksPdfRoot .kpi{border:1px solid #cbd5e1;border-top:3px solid #0284c7;border-radius:8px;padding:7px 8px;background:#f8fafc;}
+      #ksPdfRoot .kpi.paid{border-top-color:#16a34a;background:#f0fdf4;}
+      #ksPdfRoot .kpi span{display:block;font-size:9px;font-weight:700;text-transform:uppercase;color:#475569;letter-spacing:0.03em;}
+      #ksPdfRoot .kpi b{display:block;font-size:13px;font-weight:800;color:#0f172a;margin-top:2px;}
+      #ksPdfRoot table{width:100%;border-collapse:collapse;border:1.5px solid #0f172a;}
+      #ksPdfRoot th{background:#0f172a;color:#f8fafc;padding:7px 8px;border:1px solid #334155;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;}
+      #ksPdfRoot td{padding:6px 8px;border:1px solid #cbd5e1;font-size:10.5px;}
+      #ksPdfRoot .ftr{margin-top:10px;display:flex;justify-content:space-between;font-size:9.5px;color:#64748b;border-top:1px solid #e2e8f0;padding-top:6px;}
+    </style>
+    <div class="hdr">
+      <div>
+        <div style="font-size:10px;font-weight:700;letter-spacing:0.08em;color:#7dd3fc;text-transform:uppercase;">Official Attendance &amp; Overtime Statement</div>
+        <div style="font-size:15px;font-weight:800;margin-top:1px;">KS ELECTRO SOLUTIONS — ${title}</div>
+        <div class="hdr-sub">${currentUser.full_name} (${currentUser.emp_code}) • Site: ${currentLocation?.name || 'Assigned Site'}</div>
+      </div>
+      <div style="text-align:right;">
+        <div style="font-size:10px;color:#bae6fd;text-transform:uppercase;font-weight:700;">Statement Period</div>
+        <div style="font-size:12px;font-weight:800;margin-top:2px;">${formatDisplayDateDDMMYYYY(startDate)} – ${formatDisplayDateDDMMYYYY(endDate)}</div>
+      </div>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><span>Present Days</span><b>${report.presentScore}</b></div>
+      <div class="kpi"><span>Holidays</span><b>${report.holidayCount}</b></div>
+      <div class="kpi"><span>Sundays</span><b>${report.sundayCount}</b></div>
+      <div class="kpi paid"><span>Total Paid</span><b>${report.totalPaidDays}</b></div>
+      <div class="kpi"><span>Leave Days</span><b>${report.leaveDays}</b></div>
+      <div class="kpi"><span>Total Worked</span><b>${report.totalWorkedStr}</b></div>
+      <div class="kpi"><span>Total OT</span><b>${report.totalOtStr}</b></div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:12%;">Date</th>
+          <th style="width:20%;">Day / Occasion</th>
+          <th style="width:16%;">Status</th>
+          <th style="width:13%;">Clock In</th>
+          <th style="width:13%;">Clock Out</th>
+          <th style="width:13%;">Worked</th>
+          <th style="width:13%;">Overtime</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    <div class="ftr">
+      <span>Formula: Total Paid Days = Present Days + Holidays + Sundays</span>
+      <span>KS Electro Solutions • IST Official Record</span>
+    </div>
+  </div>`;
+}
+
+async function renderPrintableSheet(title, startDate, endDate, report, preOpenedWin = null) {
+  const sheetMarkup = buildPrintableSheetMarkup(title, startDate, endDate, report);
+  const fileName = `${currentUser.emp_code}_${startDate}_to_${endDate}.pdf`;
+
+  if (typeof html2pdf !== 'undefined') {
+    if (preOpenedWin && !preOpenedWin.closed) preOpenedWin.close();
+    const wrapper = document.createElement('div');
+    wrapper.style.position = 'fixed';
+    wrapper.style.left = '-9999px';
+    wrapper.style.top = '0';
+    wrapper.style.width = '1050px';
+    wrapper.innerHTML = sheetMarkup;
+    document.body.appendChild(wrapper);
+
+    try {
+      await html2pdf()
+        .set({
+          margin: [8, 8, 8, 8],
+          filename: fileName,
+          image: { type: 'jpeg', quality: 0.98 },
+          html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
+          jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape' }
+        })
+        .from(wrapper.firstElementChild)
+        .save();
+      showPunchToast('PDF downloaded.');
+      return;
+    } catch (err) {
+      console.warn('Direct PDF failed, falling back to print view:', err);
+    } finally {
+      wrapper.remove();
+    }
+  }
+
   const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"/><title>${title}</title>
-  <style>
-    @page{size:A4 landscape;margin:11mm;}
-    body{font-family:'Segoe UI',system-ui,-apple-system,sans-serif;color:#0f172a;font-size:11px;margin:0;background:#fff;}
-    .hdr{display:flex;justify-content:space-between;align-items:center;background:linear-gradient(135deg,#0f172a 0%,#0c4a6e 100%);color:#fff;padding:13px 16px;border-radius:10px;border-bottom:3px solid #38bdf8;margin-bottom:11px;}
-    .hdr-sub{font-size:11px;color:#e0f2fe;margin-top:2px;}
-    .kpis{display:grid;grid-template-columns:repeat(7,1fr);gap:7px;margin-bottom:12px;}
-    .kpi{border:1px solid #cbd5e1;border-top:3px solid #0284c7;border-radius:8px;padding:7px 8px;background:#f8fafc;}
-    .kpi.paid{border-top-color:#16a34a;background:#f0fdf4;}
-    .kpi span{display:block;font-size:9.5px;font-weight:700;text-transform:uppercase;color:#475569;letter-spacing:0.03em;}
-    .kpi b{display:block;font-size:13.5px;font-weight:800;color:#0f172a;margin-top:2px;}
-    table{width:100%;border-collapse:collapse;border:1.5px solid #0f172a;}
-    th{background:#0f172a;color:#f8fafc;padding:7px 8px;border:1px solid #334155;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;}
-    td{padding:6px 8px;border:1px solid #cbd5e1;font-size:10.5px;}
-    .ftr{margin-top:10px;display:flex;justify-content:space-between;font-size:9.5px;color:#64748b;border-top:1px solid #e2e8f0;padding-top:6px;}
-  </style></head><body>
-  <div class="hdr">
-    <div>
-      <div style="font-size:10px;font-weight:700;letter-spacing:0.08em;color:#7dd3fc;text-transform:uppercase;">Official Attendance &amp; Overtime Statement</div>
-      <div style="font-size:15px;font-weight:800;margin-top:1px;">KS ELECTRO SOLUTIONS — ${title}</div>
-      <div class="hdr-sub">${currentUser.full_name} (${currentUser.emp_code}) • Site: ${currentLocation?.name || 'Assigned Site'}</div>
-    </div>
-    <div style="text-align:right;">
-      <div style="font-size:10px;color:#bae6fd;text-transform:uppercase;font-weight:700;">Statement Period</div>
-      <div style="font-size:12px;font-weight:800;margin-top:2px;">${formatDisplayDateDDMMYYYY(startDate)} – ${formatDisplayDateDDMMYYYY(endDate)}</div>
-    </div>
-  </div>
-  <div class="kpis">
-    <div class="kpi"><span>Present Days</span><b>${report.presentScore}</b></div>
-    <div class="kpi"><span>Holidays</span><b>${report.holidayCount}</b></div>
-    <div class="kpi"><span>Sundays</span><b>${report.sundayCount}</b></div>
-    <div class="kpi paid"><span>Total Paid</span><b>${report.totalPaidDays}</b></div>
-    <div class="kpi"><span>Leave Days</span><b>${report.leaveDays}</b></div>
-    <div class="kpi"><span>Total Worked</span><b>${report.totalWorkedStr}</b></div>
-    <div class="kpi"><span>Total OT</span><b>${report.totalOtStr}</b></div>
-  </div>
-  <table>
-    <thead>
-      <tr>
-        <th style="width:12%;">Date</th>
-        <th style="width:20%;">Day / Occasion</th>
-        <th style="width:16%;">Status</th>
-        <th style="width:13%;">Clock In</th>
-        <th style="width:13%;">Clock Out</th>
-        <th style="width:13%;">Worked</th>
-        <th style="width:13%;">Overtime</th>
-      </tr>
-    </thead>
-    <tbody>${rowsHtml}</tbody>
-  </table>
-  <div class="ftr">
-    <span>Formula: Total Paid Days = Present Days + Holidays + Sundays</span>
-    <span>KS Electro Solutions • IST Official Record</span>
-  </div>
+  <style>@page{size:A4 landscape;margin:10mm;}body{margin:0;background:#fff;}</style>
+  </head><body>${sheetMarkup}
   <script>window.onload=()=>setTimeout(()=>window.print(),150);<\/script></body></html>`;
 
-  const win = window.open('', '_blank');
-  if (!win) return alert('Allow pop-ups to print/save PDF.');
+  const win = preOpenedWin && !preOpenedWin.closed ? preOpenedWin : window.open('', '_blank');
+  if (!win) {
+    showPunchToast('Allow pop-ups or check internet to download PDF.');
+    return;
+  }
+  win.document.open();
   win.document.write(html);
   win.document.close();
 }
@@ -2103,8 +2151,15 @@ async function exportSupervisorAttendancePDF() {
   const startDate = document.getElementById('uiSupHistStart')?.value || `${today.slice(0, 7)}-01`;
   const endDate = document.getElementById('uiSupHistEnd')?.value || today;
   if (startDate > endDate) return showPunchToast('Invalid date range.');
-  const report = await buildEmployeeRangeRows(startDate, endDate);
-  renderPrintableSheet('SUPERVISOR SHEET', startDate, endDate, report);
+
+  const preOpenedWin = typeof html2pdf === 'undefined' ? window.open('', '_blank') : null;
+  try {
+    const report = await buildEmployeeRangeRows(startDate, endDate);
+    await renderPrintableSheet('SUPERVISOR SHEET', startDate, endDate, report, preOpenedWin);
+  } catch (err) {
+    if (preOpenedWin && !preOpenedWin.closed) preOpenedWin.close();
+    showPunchToast(err?.message || 'Failed to generate PDF.');
+  }
 }
 
 async function exportSupervisorAttendanceXLSX() {
@@ -2127,8 +2182,15 @@ async function exportMyAttendancePDF() {
   const startDate = document.getElementById('uiEmpRangeStart')?.value || `${today.slice(0, 7)}-01`;
   const endDate = document.getElementById('uiEmpRangeEnd')?.value || today;
   if (startDate > endDate) return showPunchToast('Invalid date range.');
-  const report = await buildEmployeeRangeRows(startDate, endDate);
-  renderPrintableSheet('ATTENDANCE SHEET', startDate, endDate, report);
+
+  const preOpenedWin = typeof html2pdf === 'undefined' ? window.open('', '_blank') : null;
+  try {
+    const report = await buildEmployeeRangeRows(startDate, endDate);
+    await renderPrintableSheet('ATTENDANCE SHEET', startDate, endDate, report, preOpenedWin);
+  } catch (err) {
+    if (preOpenedWin && !preOpenedWin.closed) preOpenedWin.close();
+    showPunchToast(err?.message || 'Failed to generate PDF.');
+  }
 }
 
 async function openHistoryDrawer(initDates = true) {
