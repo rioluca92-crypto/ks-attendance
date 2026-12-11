@@ -595,7 +595,10 @@
         </div>
 
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
-          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Add Attendance Entry</h3>
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Add / Update Attendance Entry</h3>
+            <span class="text-[10px] text-cyan-400">Updates if date exists</span>
+          </div>
           <div class="grid grid-cols-2 gap-2">
             <select id="uiAddLogCrew" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"></select>
             <input id="uiAddLogDate" type="date" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
@@ -604,6 +607,7 @@
             <input id="uiAddLogIn" type="time" value="09:00" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
             <input id="uiAddLogOut" type="time" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
           </div>
+          <input id="uiAddLogRemark" type="text" placeholder="Reason / Remark (visible to employee)" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
           <div class="grid grid-cols-2 gap-2">
             <select id="uiAddLogStatus" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
               <option value="Present">Present</option>
@@ -612,29 +616,31 @@
               <option value="Overtime">Overtime (Sunday/Holiday)</option>
             </select>
             <button type="button" onclick="addAttendanceEntry()" class="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold py-1.5 px-3 rounded-lg text-xs">
-              + Add Entry
+              + Save Entry
             </button>
           </div>
           <p id="uiAddLogMsg" class="text-xs"></p>
         </div>
 
-        <div class="grid grid-cols-2 gap-2">
-          <select id="uiLogSiteFilter" onchange="applyAdminLogFilters()" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white">
+        <div class="grid grid-cols-3 gap-2">
+          <input id="uiLogDateFilter" type="date" onchange="loadAdminLogsForDate()" class="bg-slate-900 border border-slate-800 rounded-xl px-2 py-2 text-xs text-white" />
+          <select id="uiLogSiteFilter" onchange="applyAdminLogFilters()" class="bg-slate-900 border border-slate-800 rounded-xl px-2 py-2 text-xs text-white">
             <option value="">All Sites</option>
           </select>
-          <select id="uiLogStatusFilter" onchange="applyAdminLogFilters()" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white">
+          <select id="uiLogStatusFilter" onchange="applyAdminLogFilters()" class="bg-slate-900 border border-slate-800 rounded-xl px-2 py-2 text-xs text-white">
             <option value="ALL">All Statuses</option>
             <option value="ACTIVE">Open / Active</option>
             <option value="LATE">Late</option>
             <option value="HALF DAY">Half Day</option>
             <option value="AUTO-OUT">Auto-Out</option>
+            <option value="UPDATED">Updated</option>
             <option value="EDITED">Edited</option>
             <option value="MANUAL">Manual</option>
           </select>
         </div>
 
         <div class="flex items-center justify-between">
-          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Today's Punches</h3>
+          <h3 id="uiAdminLogsTitle" class="text-xs font-bold uppercase tracking-wider text-slate-300">Attendance Punches</h3>
           <span id="uiAdminDayStatus" class="text-[11px] text-slate-400"></span>
         </div>
         <div id="uiAdminLogsList" class="space-y-2"></div>
