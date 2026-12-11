@@ -30,8 +30,6 @@ let mediaStream = null;
 let gpsReadings = [];
 let pendingPunchType = null;
 let adminTodayLogsCache = [];
-let adminSelectedLogDate = '';
-let adminDateLogsCache = [];
 let adminSitesCache = [];
 let adminStaffCache = [];
 
@@ -194,18 +192,6 @@ function extractIST_HHMM(isoStr) {
     hour12: false
   }).formatToParts(new Date(isoStr));
   return `${parts.find(p => p.type === 'hour').value}:${parts.find(p => p.type === 'minute').value}`;
-}
-
-function formatStatusWithRemark(baseStatus, actionTag, remarkText) {
-  const cleanRemark = String(remarkText || '').trim();
-  const tagPart = actionTag ? ` (${actionTag}${cleanRemark ? `: ${cleanRemark}` : ''})` : cleanRemark ? ` (${cleanRemark})` : '';
-  return `${baseStatus || 'Present'}${tagPart}`;
-}
-
-function getEmployeeVisibleRemark(statusStr) {
-  const raw = String(statusStr || '');
-  const match = raw.match(/\((?:Added|Updated|Edited|Force-Out|Manual)[^)]*\)/i);
-  return match ? match[0] : '';
 }
 
 function isEarlyLateWindowEnforced(loc) {
@@ -666,12 +652,10 @@ async function initApp() {
     loadAdminDashboard();
   } else if (isSupervisorRole(currentUser.role)) {
     document.getElementById('uiSupScreen').classList.remove('hidden');
-    document.getElementById('uiSupBottomNav').classList.remove('hidden');
     setSupervisorSection('uiSupLandingSec');
     loadSupervisorDashboard();
   } else {
     document.getElementById('uiEmpScreen').classList.remove('hidden');
-    document.getElementById('uiEmpBottomNav').classList.remove('hidden');
     closeEmpPanels();
     loadEmployeeDashboard();
   }
@@ -1662,7 +1646,7 @@ async function submitManualAttendance() {
   const today = getISTDateString();
   const nowIso = new Date().toISOString();
   const baseStatus = isSundayDateStr(today) && statusVal === 'Present' ? 'Overtime (Sunday)' : statusVal;
-  const taggedStatus = formatStatusWithRemark(baseStatus, `Manual by ${currentUser.emp_code}`, remark);
+  const taggedStatus = `${baseStatus} (Manual by ${currentUser.emp_code}${remark ? `: ${remark}` : ''})`;
 
   if (punchType === 'IN') {
     const { data: existing } = await db.from('attendance_logs').select('id').eq('employee_id', employeeId).eq('work_date', today).maybeSingle();
@@ -1777,8 +1761,7 @@ async function loadSupervisorSelfHistory(resetDates = false) {
       const isSun = isSundayDateStr(d);
       if (log) {
         const ot = log.clock_out ? computeDayOvertimeMinutes(log, isSun || Boolean(holTitle)) : 0;
-        const remarkTag = getEmployeeVisibleRemark(log.status);
-        return `<div class="bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between gap-2"><div><p class="font-bold text-white">${formatDisplayDateDDMMYYYY(d)}</p><p class="text-[11px] text-slate-400">In: ${formatTime12Lower(log.clock_in)} • Out: ${log.clock_out ? formatTime12Lower(log.clock_out) : 'Active'}${remarkTag ? ` • <span class="text-amber-300">${remarkTag}</span>` : ''}</p></div><span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-bold text-[10px] shrink-0">OT ${formatDurationHHMM(ot)}</span></div>`;
+        return `<div class="bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between"><div><p class="font-bold text-white">${formatDisplayDateDDMMYYYY(d)}</p><p class="text-[11px] text-slate-400">In: ${formatTime12Lower(log.clock_in)} • Out: ${log.clock_out ? formatTime12Lower(log.clock_out) : 'Active'}</p></div><span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-bold text-[10px]">OT ${formatDurationHHMM(ot)}</span></div>`;
       }
       if (holTitle) return `<div class="bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 flex justify-between text-amber-300"><span>${formatDisplayDateDDMMYYYY(d)}</span><span>${holTitle}</span></div>`;
       if (isSun) return `<div class="bg-slate-950/50 border border-slate-800 rounded-xl px-3 py-2 flex justify-between text-slate-300"><span>${formatDisplayDateDDMMYYYY(d)}</span><span>Sunday</span></div>`;
@@ -1845,16 +1828,11 @@ async function buildEmployeeRangeRows(startDate, endDate) {
         dayStatus = log.status || 'Overtime';
       }
 
-      const remarkTag = getEmployeeVisibleRemark(log.status);
-      if (remarkTag && !dayStatus.includes(remarkTag)) {
-        dayStatus = `${dayStatus} ${remarkTag}`;
-      }
-
       entries.push({
         dateStr: formatDisplayDateDDMMYYYY(d),
         dayLabel,
         status: dayStatus,
-        kind: dayStatus.startsWith('Half Day') ? 'half' : 'present',
+        kind: dayStatus === 'Half Day' ? 'half' : 'present',
         firstIn: formatTime12Lower(log.clock_in),
         lastOut: log.clock_out ? formatTime12Lower(log.clock_out) : 'Active',
         workedStr: formatDurationHHMM(worked),
@@ -2093,7 +2071,7 @@ function styleOfficialSingleSheet(ws, totalRows) {
   ws['!cols'] = [
     { wch: 15 },
     { wch: 24 },
-    { wch: 26 },
+    { wch: 20 },
     { wch: 14 },
     { wch: 14 },
     { wch: 14 },
@@ -2270,8 +2248,7 @@ async function openHistoryDrawer(initDates = true) {
       const isSun = isSundayDateStr(d);
       if (log) {
         const ot = log.clock_out ? computeDayOvertimeMinutes(log, isSun || Boolean(holTitle)) : 0;
-        const remarkTag = getEmployeeVisibleRemark(log.status);
-        return `<div class="bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between gap-2"><div><p class="font-bold text-white">${formatDisplayDateDDMMYYYY(d)}</p><p class="text-[11px] text-slate-400">In: ${formatTime12Lower(log.clock_in)} • Out: ${log.clock_out ? formatTime12Lower(log.clock_out) : 'Active'}${remarkTag ? ` • <span class="text-amber-300">${remarkTag}</span>` : ''}</p></div><span class="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-bold text-[10px] shrink-0">OT ${formatDurationHHMM(ot)}</span></div>`;
+        return `<div class="bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between"><div><p class="font-bold text-white">${formatDisplayDateDDMMYYYY(d)}</p><p class="text-[11px] text-slate-400">In: ${formatTime12Lower(log.clock_in)} • Out: ${log.clock_out ? formatTime12Lower(log.clock_out) : 'Active'}</p></div><span class="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-bold text-[10px]">OT ${formatDurationHHMM(ot)}</span></div>`;
       }
       if (holTitle) return `<div class="bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 flex justify-between text-amber-300"><span>${formatDisplayDateDDMMYYYY(d)}</span><span>${holTitle}</span></div>`;
       if (isSun) return `<div class="bg-slate-950/50 border border-slate-800 rounded-xl px-3 py-2 flex justify-between text-slate-300"><span>${formatDisplayDateDDMMYYYY(d)}</span><span>Sunday</span></div>`;
@@ -2343,8 +2320,6 @@ function renderStaffList() {
 function renderAdminLogs(logs) {
   const container = document.getElementById('uiAdminLogsList');
   if (!container) return;
-
-  const dateLabel = adminSelectedLogDate ? formatDisplayDateDDMMYYYY(adminSelectedLogDate) : 'Selected Date';
   container.innerHTML =
     (logs || [])
       .map(
@@ -2364,28 +2339,26 @@ function renderAdminLogs(logs) {
         </div>
         <div class="flex-1 min-w-0">
           <div class="flex items-start justify-between gap-1.5">
-            <div>
-              <p class="font-bold text-white truncate">${l.employees?.full_name} (${l.employees?.emp_code})</p>
-              <p class="text-[10px] text-slate-400">${formatDisplayDateDDMMYYYY(l.work_date)} • ${l.locations?.name || 'Site'}</p>
-            </div>
+            <p class="font-bold text-white truncate">${l.employees?.full_name} (${l.employees?.emp_code})</p>
             <div class="flex gap-1 shrink-0">
               ${!l.clock_out ? `<button onclick="forceClockOutEntry('${l.id}')" class="bg-amber-500/15 text-amber-300 px-2 py-0.5 rounded text-[10px] font-bold">Out</button>` : ''}
               <button onclick="editClockEntry('${l.id}')" class="bg-slate-800 text-cyan-300 px-2 py-0.5 rounded text-[10px] font-bold">Edit</button>
               <button onclick="deleteClockEntry('${l.id}')" class="bg-rose-500/15 text-rose-300 px-2 py-0.5 rounded text-[10px] font-bold">Del</button>
             </div>
           </div>
-          <p class="text-slate-300 mt-1">In: <b>${formatISTTime12(l.clock_in)}</b> • Out: <b>${l.clock_out ? formatISTTime12(l.clock_out) : 'Active'}</b> • <span class="text-cyan-300">${l.clock_out ? formatDurationHHMM(l.total_minutes) : 'Open'}</span></p>
+          <p class="text-[11px] text-slate-400">${l.locations?.name || 'Site'}</p>
+          <p class="text-slate-300 mt-0.5">In: <b>${formatISTTime12(l.clock_in)}</b> • Out: <b>${l.clock_out ? formatISTTime12(l.clock_out) : 'Active'}</b> • <span class="text-cyan-300">${l.clock_out ? formatDurationHHMM(l.total_minutes) : 'Open'}</span></p>
           <span class="inline-block mt-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-semibold">${l.status}</span>
         </div>
       </div>`
       )
-      .join('') || `<p class="text-xs text-slate-400">No logs found for ${dateLabel}.</p>`;
+      .join('') || '<p class="text-xs text-slate-400">No logs for filter.</p>';
 }
 
 function applyAdminLogFilters() {
   const siteId = document.getElementById('uiLogSiteFilter')?.value || '';
   const statusFilter = document.getElementById('uiLogStatusFilter')?.value || 'ALL';
-  const filtered = adminDateLogsCache.filter(l => {
+  const filtered = adminTodayLogsCache.filter(l => {
     if (siteId && l.location_id !== siteId) return false;
     if (statusFilter === 'ACTIVE') return !l.clock_out;
     if (statusFilter !== 'ALL') return String(l.status || '').toUpperCase().includes(statusFilter);
@@ -2394,41 +2367,13 @@ function applyAdminLogFilters() {
   renderAdminLogs(filtered);
 }
 
-async function loadAdminLogsForDate(targetDate = null) {
-  const dateInput = document.getElementById('uiLogDateFilter');
-  const chosenDate = targetDate || dateInput?.value || adminSelectedLogDate || getISTDateString();
-  adminSelectedLogDate = chosenDate;
-  if (dateInput && dateInput.value !== chosenDate) {
-    dateInput.value = chosenDate;
-  }
-
-  const { data: logs, error } = await db
-    .from('attendance_logs')
-    .select('*, employees(full_name, emp_code, role), locations(*)')
-    .eq('work_date', chosenDate)
-    .order('clock_in', { ascending: true });
-
-  if (error) {
-    const container = document.getElementById('uiAdminLogsList');
-    if (container) container.innerHTML = `<p class="text-xs text-rose-400">${error.message}</p>`;
-    return;
-  }
-
-  adminDateLogsCache = logs || [];
-  if (chosenDate === getISTDateString()) {
-    adminTodayLogsCache = adminDateLogsCache;
-  }
-  applyAdminLogFilters();
-}
-
 async function addAttendanceEntry() {
   const msgEl = document.getElementById('uiAddLogMsg');
   const employeeId = document.getElementById('uiAddLogCrew')?.value;
-  const workDate = document.getElementById('uiAddLogDate')?.value || adminSelectedLogDate || getISTDateString();
+  const workDate = document.getElementById('uiAddLogDate')?.value;
   const inHHMM = document.getElementById('uiAddLogIn')?.value?.trim();
   const outHHMM = document.getElementById('uiAddLogOut')?.value?.trim() || '';
   const rawStatus = document.getElementById('uiAddLogStatus')?.value || 'Present';
-  const remark = document.getElementById('uiAddLogRemark')?.value?.trim() || '';
 
   if (!employeeId || !workDate || !isValid24HourHHMM(inHHMM)) {
     msgEl.className = 'text-xs text-rose-400';
@@ -2441,16 +2386,18 @@ async function addAttendanceEntry() {
     return;
   }
 
-  const [{ data: existing }, { data: empRow }] = await Promise.all([
-    db.from('attendance_logs').select('*').eq('employee_id', employeeId).eq('work_date', workDate).maybeSingle(),
-    db.from('employees').select('assigned_location_id, locations(half_day_minutes)').eq('id', employeeId).maybeSingle()
-  ]);
+  const { data: existing } = await db.from('attendance_logs').select('id').eq('employee_id', employeeId).eq('work_date', workDate).maybeSingle();
+  if (existing) {
+    msgEl.className = 'text-xs text-amber-400';
+    msgEl.innerText = 'Entry already exists for this date.';
+    return;
+  }
 
+  const { data: empRow } = await db.from('employees').select('assigned_location_id, locations(half_day_minutes)').eq('id', employeeId).maybeSingle();
   const clockInIso = buildISTTimestamp(workDate, inHHMM);
   let clockOutIso = null;
   let totalMinutes = null;
-  const isSun = isSundayDateStr(workDate);
-  const baseStatus = isSun && rawStatus === 'Present' ? 'Overtime (Sunday)' : rawStatus;
+  let finalStatus = isSundayDateStr(workDate) && rawStatus === 'Present' ? 'Overtime (Sunday)' : `${rawStatus} (Added by ${currentUser.emp_code})`;
 
   if (outHHMM) {
     clockOutIso = buildISTTimestamp(workDate, outHHMM);
@@ -2461,59 +2408,12 @@ async function addAttendanceEntry() {
       return;
     }
     totalMinutes = Math.round(diffMs / 60000);
-  }
-
-  const halfLimit = getHalfDayMinutes(empRow?.locations);
-  let statusWithHalf = baseStatus;
-  if (clockOutIso && !isSun && !String(baseStatus).startsWith('Overtime') && totalMinutes > 0 && totalMinutes < halfLimit) {
-    statusWithHalf = `${baseStatus} (Half Day under ${halfLimit}m)`;
-  }
-
-  if (existing) {
-    const finalOutIso = outHHMM ? clockOutIso : existing.clock_out;
-    let finalMins = totalMinutes;
-    if (!outHHMM && existing.clock_out) {
-      const diff = new Date(existing.clock_out).getTime() - new Date(clockInIso).getTime();
-      if (diff < 0) {
-        msgEl.className = 'text-xs text-rose-400';
-        msgEl.innerText = 'New In time is after existing Clock Out.';
-        return;
-      }
-      finalMins = Math.round(diff / 60000);
+    const halfLimit = getHalfDayMinutes(empRow?.locations);
+    if (!isSundayDateStr(workDate) && !String(finalStatus).startsWith('Overtime') && totalMinutes > 0 && totalMinutes < halfLimit) {
+      finalStatus = `${finalStatus} (Half Day under ${halfLimit}m)`;
     }
-
-    const updatedStatus = formatStatusWithRemark(
-      statusWithHalf,
-      `Updated by ${currentUser.emp_code}`,
-      remark || 'Attendance updated by Admin'
-    );
-
-    const { error } = await db
-      .from('attendance_logs')
-      .update({
-        location_id: empRow?.assigned_location_id ?? existing.location_id,
-        clock_in: clockInIso,
-        clock_out: finalOutIso,
-        total_minutes: finalMins,
-        status: updatedStatus
-      })
-      .eq('id', existing.id);
-
-    if (error) {
-      msgEl.className = 'text-xs text-rose-400';
-      msgEl.innerText = error.message;
-      return;
-    }
-
-    if (document.getElementById('uiAddLogRemark')) document.getElementById('uiAddLogRemark').value = '';
-    if (document.getElementById('uiAddLogOut')) document.getElementById('uiAddLogOut').value = '';
-    msgEl.className = 'text-xs text-cyan-300 font-semibold';
-    msgEl.innerText = `Existing entry for ${formatDisplayDateDDMMYYYY(workDate)} updated with remark.`;
-    await loadAdminLogsForDate(workDate);
-    return;
   }
 
-  const finalStatus = formatStatusWithRemark(statusWithHalf, `Added by ${currentUser.emp_code}`, remark);
   const { error } = await db.from('attendance_logs').insert({
     employee_id: employeeId,
     location_id: empRow?.assigned_location_id || null,
@@ -2529,45 +2429,31 @@ async function addAttendanceEntry() {
     msgEl.className = 'text-xs text-rose-400';
     msgEl.innerText = error.message;
   } else {
-    if (document.getElementById('uiAddLogRemark')) document.getElementById('uiAddLogRemark').value = '';
-    if (document.getElementById('uiAddLogOut')) document.getElementById('uiAddLogOut').value = '';
+    document.getElementById('uiAddLogOut').value = '';
     msgEl.className = 'text-xs text-emerald-400 font-semibold';
-    msgEl.innerText = `Entry added for ${formatDisplayDateDDMMYYYY(workDate)}.`;
-    await loadAdminLogsForDate(workDate);
+    msgEl.innerText = 'Entry added.';
+    loadAdminDashboard();
   }
 }
 
 async function deleteClockEntry(logId) {
-  const { data: log } = await db.from('attendance_logs').select('*, employees(full_name, emp_code)').eq('id', logId).maybeSingle();
-  if (!log) return;
-  const reason = prompt(
-    `Delete entry for ${log.employees?.full_name || ''} on ${formatDisplayDateDDMMYYYY(log.work_date)}? Enter reason/remark:`,
-    'Correction / duplicate entry'
-  );
-  if (reason === null) return;
-
+  if (!confirm('Remove this attendance entry?')) return;
   const { error } = await db.from('attendance_logs').delete().eq('id', logId);
   if (error) return alert(error.message);
-  await loadAdminLogsForDate(log.work_date);
+  loadAdminDashboard();
 }
 
 async function forceClockOutEntry(logId) {
   const { data: log } = await db.from('attendance_logs').select('*').eq('id', logId).single();
-  if (!log) return;
-  const reason = prompt('Force Clock Out now? Enter reason/remark:', 'Missed clock-out');
-  if (reason === null) return;
-
+  if (!log || !confirm('Force Clock Out now?')) return;
   const nowIso = new Date().toISOString();
   const minsWorked = Math.max(0, Math.round((Date.now() - new Date(log.clock_in).getTime()) / 60000));
-  const cleanBase = String(log.status || 'Present').replace(/\s*\([^)]*\)/g, '').trim() || 'Present';
-  const updatedStatus = formatStatusWithRemark(cleanBase, `Force-Out by ${currentUser.emp_code}`, reason || 'Missed clock-out');
-
   const { error } = await db
     .from('attendance_logs')
-    .update({ clock_out: nowIso, total_minutes: minsWorked, status: updatedStatus })
+    .update({ clock_out: nowIso, total_minutes: minsWorked, status: `${log.status} (Force-Out)` })
     .eq('id', logId);
   if (error) return alert(error.message);
-  await loadAdminLogsForDate(log.work_date);
+  loadAdminDashboard();
 }
 
 async function editClockEntry(logId) {
@@ -2577,12 +2463,11 @@ async function editClockEntry(logId) {
   if (newIn === null || !isValid24HourHHMM(newIn)) return;
   const newOut = prompt('24h Clock Out (HH:MM or blank):', extractIST_HHMM(log.clock_out) || '');
   if (newOut === null || (newOut.trim() !== '' && !isValid24HourHHMM(newOut))) return;
-  const reason = prompt('Reason / Remark for this edit (visible to employee):', 'Time correction');
-  if (reason === null) return;
 
   const inIso = buildISTTimestamp(log.work_date, newIn.trim());
   let outIso = null;
   let mins = null;
+  let st = String(log.status || '').includes('Edited') ? log.status : `${log.status} (Edited)`;
   if (newOut.trim() !== '') {
     outIso = buildISTTimestamp(log.work_date, newOut.trim());
     const diff = new Date(outIso).getTime() - new Date(inIso).getTime();
@@ -2590,12 +2475,9 @@ async function editClockEntry(logId) {
     mins = Math.round(diff / 60000);
   }
 
-  const cleanBase = String(log.status || 'Present').replace(/\s*\([^)]*\)/g, '').trim() || 'Present';
-  const st = formatStatusWithRemark(cleanBase, `Edited by ${currentUser.emp_code}`, reason || 'Edited by Admin');
-
   const { error } = await db.from('attendance_logs').update({ clock_in: inIso, clock_out: outIso, total_minutes: mins, status: st }).eq('id', logId);
   if (error) return alert(error.message);
-  await loadAdminLogsForDate(log.work_date);
+  loadAdminDashboard();
 }
 
 async function loadAdminDashboard() {
@@ -2610,17 +2492,9 @@ async function loadAdminDashboard() {
   if (fromEl && !fromEl.value) fromEl.value = `${today.slice(0, 7)}-01`;
   if (toEl && !toEl.value) toEl.value = today;
 
-  const logDateEl = document.getElementById('uiLogDateFilter');
-  const selectedLogDate = logDateEl?.value || adminSelectedLogDate || today;
-  adminSelectedLogDate = selectedLogDate;
-  if (logDateEl && !logDateEl.value) logDateEl.value = selectedLogDate;
-
-  const [{ data: staff }, { data: todayLogs }, { data: selectedDateLogs }, { data: sites }, { data: holidays }] = await Promise.all([
+  const [{ data: staff }, { data: logs }, { data: sites }, { data: holidays }] = await Promise.all([
     db.from('employees').select('*, locations(name)').order('emp_code', { ascending: true }),
     db.from('attendance_logs').select('*, employees(full_name, emp_code, role), locations(*)').eq('work_date', today),
-    selectedLogDate === today
-      ? Promise.resolve({ data: null })
-      : db.from('attendance_logs').select('*, employees(full_name, emp_code, role), locations(*)').eq('work_date', selectedLogDate).order('clock_in', { ascending: true }),
     db.from('locations').select('*'),
     db.from('holidays').select('*').order('holiday_date', { ascending: true })
   ]);
@@ -2633,15 +2507,15 @@ async function loadAdminDashboard() {
   const isSunToday = isSundayDateStr(today);
 
   document.getElementById('uiKpiStaff').innerText = reportable.length;
-  document.getElementById('uiKpiPresent').innerText = todayLogs?.length || 0;
-  document.getElementById('uiKpiLeave').innerText = isHolToday || isSunToday ? 0 : Math.max(0, reportable.length - (todayLogs?.length || 0));
+  document.getElementById('uiKpiPresent').innerText = logs?.length || 0;
+  document.getElementById('uiKpiLeave').innerText = isHolToday || isSunToday ? 0 : Math.max(0, reportable.length - (logs?.length || 0));
   document.getElementById('uiKpiHolidays').innerText = holidays?.length || 0;
   document.getElementById('uiAdminDayStatus').innerText = isHolToday ? 'Holiday' : isSunToday ? 'Sunday' : 'Working Day';
 
   const addCrewEl = document.getElementById('uiAddLogCrew');
   if (addCrewEl) addCrewEl.innerHTML = reportable.map(e => `<option value="${e.id}">${e.full_name} (${e.emp_code})</option>`).join('');
   const addDateEl = document.getElementById('uiAddLogDate');
-  if (addDateEl && !addDateEl.value) addDateEl.value = selectedLogDate;
+  if (addDateEl && !addDateEl.value) addDateEl.value = today;
 
   const siteFilterEl = document.getElementById('uiLogSiteFilter');
   if (siteFilterEl) {
@@ -2661,8 +2535,7 @@ async function loadAdminDashboard() {
     .map(s => `<option value="${s.id}">${s.name} (${formatShiftTime12(s.shift_start)}–${formatShiftTime12(s.shift_end)})</option>`)
     .join('');
 
-  adminTodayLogsCache = todayLogs || [];
-  adminDateLogsCache = selectedLogDate === today ? adminTodayLogsCache : selectedDateLogs?.data || [];
+  adminTodayLogsCache = logs || [];
   applyAdminLogFilters();
   renderStaffList();
 
