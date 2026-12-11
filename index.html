@@ -1,853 +1,902 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="theme-color" content="#090d16" />
-  <title>KS Electro Solutions — Field &amp; Attendance Command</title>
+  <meta name="theme-color" content="#0b1120" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>KS Electro Solutions — Field &amp; Site Attendance</title>
   <link rel="manifest" href="./manifest.json" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet" />
-  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', 'system-ui', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace']
-          },
-          colors: {
-            surface: '#090d16',
-            card: '#0f172a',
-            elevated: '#162033'
-          }
-        }
-      }
-    };
-  </script>
   <style>
-    :root {
-      color-scheme: dark;
+    * {
+      -webkit-tap-highlight-color: transparent;
     }
-
-    body {
-      background-color: #090d16;
-      background-image:
-        radial-gradient(circle at 12% 0%, rgba(34, 211, 238, 0.08), transparent 36%),
-        radial-gradient(circle at 88% 8%, rgba(16, 185, 129, 0.07), transparent 34%),
-        linear-gradient(to bottom, #090d16, #070b12);
-      font-family: 'Inter', system-ui, sans-serif;
+    html, body {
+      overscroll-behavior-y: contain;
     }
-
-    .font-mono {
-      font-family: 'JetBrains Mono', monospace;
+    #uiEmpMap {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      min-height: 540px;
+      z-index: 0;
     }
-
-    .glass-panel {
-      background: linear-gradient(165deg, rgba(15, 23, 42, 0.92), rgba(11, 18, 32, 0.96));
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.75), inset 0 1px 0 0 rgba(255, 255, 255, 0.04);
+    #uiSupMap {
+      width: 100%;
+      height: 176px;
+      min-height: 176px;
+      z-index: 0;
     }
-
-    .glass-sub {
-      background: rgba(2, 6, 23, 0.68);
-      border: 1px solid rgba(148, 163, 184, 0.12);
-    }
-
     .leaflet-container {
-      background: #060b14;
-      font-family: 'Inter', system-ui, sans-serif;
-    }
-
-    @keyframes pulseDot {
-      0%, 100% { transform: scale(1); opacity: 1; }
-      50% { transform: scale(1.35); opacity: 0.55; }
-    }
-
-    .live-dot {
-      animation: pulseDot 2s infinite;
-    }
-
-    /* Custom subtle scrollbars */
-    ::-webkit-scrollbar {
-      width: 6px;
-      height: 6px;
-    }
-    ::-webkit-scrollbar-track {
-      background: rgba(15, 23, 42, 0.4);
-    }
-    ::-webkit-scrollbar-thumb {
-      background: rgba(100, 116, 139, 0.45);
-      border-radius: 9999px;
-    }
-    ::-webkit-scrollbar-thumb:hover {
-      background: rgba(34, 211, 238, 0.55);
+      background: #0f172a;
+      font-family: inherit;
+      z-index: 0;
     }
   </style>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
 </head>
-<body class="text-slate-100 min-h-screen flex flex-col selection:bg-cyan-500/30 antialiased">
+<body class="bg-[#0b1120] text-slate-100 min-h-screen font-sans antialiased selection:bg-cyan-500/30 selection:text-cyan-200">
 
-  <!-- Top Header -->
-  <header class="sticky top-0 z-30 bg-slate-950/85 backdrop-blur-xl border-b border-slate-800/80 px-3.5 sm:px-5 py-2.5">
-    <div class="max-w-4xl mx-auto flex items-center justify-between gap-2.5">
+  <div class="max-w-md mx-auto min-h-screen flex flex-col px-4 pb-6">
+
+    <!-- TOP BRAND HEADER -->
+    <header class="sticky top-0 z-30 flex items-center justify-between gap-2 py-3 mb-4 bg-[#0b1120]/95 backdrop-blur border-b border-slate-800">
       <div class="flex items-center gap-3 min-w-0">
-        <div class="relative w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-400/25 via-sky-500/15 to-emerald-400/20 border border-cyan-400/40 flex items-center justify-center text-cyan-300 font-black text-xs tracking-wider shrink-0 shadow-inner">
-          KS
-          <span class="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 live-dot"></span>
+        <div class="relative shrink-0">
+          <img src="./icon-192.png" alt="KS Electro Solutions" class="w-10 h-10 rounded-xl object-cover bg-white p-0.5 ring-1 ring-cyan-400/40" />
+          <span class="w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ring-[#0b1120] absolute -bottom-0.5 -right-0.5"></span>
         </div>
         <div class="min-w-0">
-          <div class="flex items-center gap-2">
-            <p class="text-xs sm:text-sm font-black tracking-wide text-white truncate">KS ELECTRO SOLUTIONS</p>
-            <span class="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider bg-cyan-500/10 text-cyan-300 border border-cyan-500/25">
-              Field OS
-            </span>
+          <div class="flex items-center gap-1.5">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-amber-400">⚡ Electrical</span>
+            <span class="text-[10px] text-slate-600">•</span>
+            <span class="text-[10px] font-bold uppercase tracking-wider text-cyan-400 truncate">KS Electro Solutions</span>
           </div>
-          <p id="uiHeaderClock" class="text-[10px] sm:text-[11px] font-mono text-cyan-300/90 truncate mt-0.5">LOADING IST...</p>
+          <p id="uiHeaderClock" class="text-xs font-semibold text-slate-300 truncate">Syncing IST...</p>
         </div>
       </div>
 
-      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
-        <button id="uiSyncBtn" type="button" onclick="syncOfflineQueue()"
-          class="hidden items-center gap-1.5 bg-gradient-to-r from-amber-400 to-yellow-300 hover:from-amber-300 hover:to-yellow-200 text-slate-950 font-extrabold px-3 py-1.5 rounded-xl text-[11px] shadow-lg shadow-amber-500/20 transition active:scale-95">
-          <span>Sync</span>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button id="uiSyncBtn" type="button" onclick="syncOfflineQueue()" class="hidden px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-400/30 hover:bg-amber-500/25">
+          Sync (0)
         </button>
-        <button id="uiLogoutBtn" type="button" onclick="logout()"
-          class="hidden bg-slate-900 hover:bg-rose-500/15 text-slate-200 hover:text-rose-300 border border-slate-700/80 hover:border-rose-500/40 px-3 py-1.5 rounded-xl text-[11px] font-bold transition active:scale-95">
+        <button id="uiLogoutBtn" type="button" onclick="logout()" class="hidden px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-200 border border-slate-700 hover:bg-rose-500/20 hover:text-rose-300 hover:border-rose-500/40">
           Logout
         </button>
       </div>
-    </div>
-  </header>
-
-  <!-- Main Content -->
-  <main class="flex-1 w-full max-w-4xl mx-auto p-3.5 sm:p-5 pb-28">
+    </header>
 
     <!-- LOGIN SCREEN -->
-    <section id="uiLoginScreen" class="max-w-md mx-auto mt-6 sm:mt-10 glass-panel rounded-3xl p-6 sm:p-7 space-y-5 relative overflow-hidden">
-      <div class="absolute -right-12 -top-12 w-36 h-36 rounded-full bg-cyan-500/10 blur-2xl pointer-events-none"></div>
-      <div class="absolute -left-12 -bottom-12 w-36 h-36 rounded-full bg-emerald-500/10 blur-2xl pointer-events-none"></div>
-
-      <div class="relative">
-        <div class="flex items-center justify-between gap-2">
-          <span class="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-widest text-cyan-300 bg-cyan-500/10 border border-cyan-500/30 px-3 py-1 rounded-full">
-            <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
-            Secure Attendance Access
-          </span>
-          <span class="text-[10px] font-mono text-slate-400">IST • GPS</span>
+    <section id="uiLoginScreen" class="my-auto bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
+      <div class="flex flex-col items-center text-center pb-5 mb-5 border-b border-slate-800">
+        <div class="w-16 h-16 rounded-2xl bg-white p-1 ring-2 ring-cyan-400/40 mb-3">
+          <img src="./icon-192.png" alt="KS Electro Solutions Logo" class="w-full h-full rounded-xl object-cover" />
         </div>
-        <h1 class="text-xl sm:text-2xl font-black text-white mt-3 tracking-tight">Crew &amp; Admin Sign In</h1>
-        <p class="text-xs text-slate-400 mt-1 leading-relaxed">
-          Authenticate with your assigned Employee Code and PIN to access geofenced punching, site logs, and reports.
-        </p>
+        <p class="text-[11px] font-bold uppercase tracking-widest text-amber-400">⚡ KS Electro Solutions</p>
+        <h1 class="text-lg font-extrabold text-white mt-1">Site Attendance Sign In</h1>
+        <p class="text-xs text-slate-400 mt-0.5">Electrical &amp; Field Operations Portal</p>
       </div>
 
-      <div class="space-y-3.5 relative">
+      <div class="space-y-3.5">
         <div>
-          <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-1.5">Employee ID</label>
-          <input id="uiLoginId" type="text" autocomplete="username" placeholder="e.g. KS001 or ADM01"
-            class="w-full glass-sub focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/20 rounded-2xl px-3.5 py-3 text-xs font-mono font-bold text-white uppercase outline-none transition placeholder:font-sans placeholder:font-normal placeholder:text-slate-500" />
+          <label for="uiLoginId" class="block text-xs font-semibold text-slate-300 mb-1">Employee / Staff ID</label>
+          <input id="uiLoginId" type="text" autocomplete="username" placeholder="e.g. EMP01, SUP01, ADMIN" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm font-semibold uppercase text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400" />
         </div>
+
         <div>
-          <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-1.5">PIN Code</label>
-          <div class="flex gap-2">
-            <input id="uiLoginPin" type="password" inputmode="numeric" autocomplete="current-password" placeholder="4–6 digit PIN"
-              class="flex-1 glass-sub focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/20 rounded-2xl px-3.5 py-3 text-xs font-mono tracking-widest text-white outline-none transition placeholder:tracking-normal placeholder:font-sans placeholder:text-slate-500" />
-            <button id="uiTogglePinBtn" type="button" onclick="togglePinVisibility()"
-              class="bg-slate-800/90 hover:bg-slate-700 text-cyan-300 border border-slate-700 px-3.5 rounded-2xl text-xs font-bold transition active:scale-95">
+          <label for="uiLoginPin" class="block text-xs font-semibold text-slate-300 mb-1">Security PIN</label>
+          <div class="relative">
+            <input id="uiLoginPin" type="password" inputmode="numeric" maxlength="6" autocomplete="current-password" placeholder="4–6 digit PIN" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 pr-16 text-sm font-semibold text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400" />
+            <button id="uiTogglePinBtn" type="button" onclick="togglePinVisibility()" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-cyan-400 hover:text-cyan-300 px-2 py-1 rounded-md bg-cyan-500/10">
               Show
             </button>
           </div>
         </div>
+
+        <button type="button" onclick="login()" class="w-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold py-3 rounded-xl text-sm transition">
+          Sign In
+        </button>
+
+        <p id="uiLoginError" class="text-xs text-rose-400 text-center min-h-[1rem]"></p>
       </div>
 
-      <p id="uiLoginError" class="text-xs font-semibold text-rose-400 min-h-[1rem]"></p>
-
-      <button type="button" onclick="login()"
-        class="w-full bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 font-black py-3 rounded-2xl text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/20 transition active:scale-[0.99]">
-        Sign In to Console
-      </button>
-
-      <div class="pt-2 border-t border-slate-800/80 grid grid-cols-3 gap-2 text-center text-[10px] text-slate-400">
-        <div class="glass-sub rounded-xl py-2 px-1.5">
-          <p class="font-bold text-slate-200">Geofence</p>
-          <p class="text-[9px] text-slate-500">Live Radius Check</p>
-        </div>
-        <div class="glass-sub rounded-xl py-2 px-1.5">
-          <p class="font-bold text-slate-200">Selfie Stamp</p>
-          <p class="text-[9px] text-slate-500">IST Time Overlay</p>
-        </div>
-        <div class="glass-sub rounded-xl py-2 px-1.5">
-          <p class="font-bold text-slate-200">Offline Ready</p>
-          <p class="text-[9px] text-slate-500">Auto Queue Sync</p>
-        </div>
+      <div class="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
+        <span>Geofence + Selfie</span>
+        <span>IST Standard</span>
       </div>
     </section>
 
-    <!-- EMPLOYEE SCREEN -->
-    <section id="uiEmpScreen" class="hidden space-y-3.5">
-      <!-- Profile Banner -->
-      <div class="glass-panel rounded-2xl p-4 flex items-center justify-between gap-3">
-        <div class="min-w-0">
-          <div class="flex items-center gap-2 flex-wrap">
-            <h2 id="uiEmpFullName" class="text-sm sm:text-base font-extrabold text-white truncate">Employee</h2>
-            <span id="uiEmpDayBadge" class="hidden text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35"></span>
-          </div>
-          <p id="uiEmpSiteMeta" class="text-[11px] text-slate-400 truncate mt-1">Site &amp; Shift</p>
-        </div>
-        <button type="button" onclick="refreshGPS()"
-          class="bg-slate-800/90 hover:bg-slate-700 border border-cyan-500/30 px-3 py-2 rounded-xl text-[11px] font-extrabold text-cyan-300 shrink-0 flex items-center gap-1.5 transition active:scale-95">
-          <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
-          GPS
-        </button>
-      </div>
+    <!-- EMPLOYEE VIEW -->
+    <section id="uiEmpScreen" class="hidden relative flex-1 w-full min-h-[540px] h-[calc(100dvh-76px)] -mx-4 -mt-4 overflow-hidden bg-slate-900">
+      <div id="uiEmpMap"></div>
 
-      <!-- Map & Punch Grid on Desktop -->
-      <div class="grid grid-cols-1 md:grid-cols-12 gap-3.5">
-        <!-- Map & Geofence -->
-        <div class="md:col-span-7 glass-panel rounded-2xl overflow-hidden flex flex-col">
-          <div class="relative">
-            <div id="uiEmpMap" class="h-48 sm:h-56 w-full"></div>
-            <div class="absolute top-2.5 left-2.5 z-[400] bg-slate-950/85 backdrop-blur border border-slate-700/80 rounded-lg px-2.5 py-1 text-[10px] font-mono text-cyan-300">
-              LIVE GEOFENCE
-            </div>
-          </div>
-          <div class="p-3.5 flex items-center justify-between gap-2 border-t border-slate-800/80 bg-slate-950/40">
-            <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <p id="uiEmpSiteTitle" class="text-xs font-extrabold text-white truncate">Site</p>
-                <span id="uiEmpZoneBadge" class="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-800 text-slate-400">CHECKING</span>
-              </div>
-              <p id="uiEmpZoneDetail" class="text-[11px] text-slate-400 truncate mt-0.5">Waiting for GPS...</p>
-            </div>
-            <span id="uiGpsReadout" class="text-[10px] font-mono bg-slate-900 border border-slate-800 px-2.5 py-1 rounded-lg text-slate-300 shrink-0">GPS --</span>
-          </div>
-        </div>
-
-        <!-- Punch Card -->
-        <div class="md:col-span-5 glass-panel rounded-2xl p-4 flex flex-col justify-between space-y-3.5">
-          <div class="space-y-2.5">
-            <div class="flex items-center justify-between">
-              <span class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Shift Punch</span>
-              <span class="text-[10px] font-mono text-emerald-400">IST</span>
-            </div>
-            <div class="glass-sub rounded-xl p-3 space-y-1">
-              <p class="text-[10px] uppercase font-bold text-slate-400">Today's Status</p>
-              <p id="uiEmpTodayStatus" class="text-sm font-extrabold text-white">Not Punched</p>
-            </div>
-            <p id="uiEmpLastPunch" class="text-[11px] text-slate-400 px-1">Last out: --</p>
-          </div>
-
-          <div id="uiEmpToast" class="hidden bg-cyan-500/15 border border-cyan-400/40 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2 text-xs text-cyan-100">
-            <span id="uiEmpToastText" class="leading-snug"></span>
-            <button type="button" onclick="document.getElementById('uiEmpToast').classList.add('hidden')" class="text-[10px] font-black uppercase bg-cyan-400/20 px-2 py-1 rounded-lg text-cyan-200 shrink-0">OK</button>
-          </div>
-
-          <div class="grid grid-cols-1 gap-2.5 pt-1">
-            <button id="uiEmpClockInBtn" type="button" onclick="initiatePunch('IN')" disabled
-              class="w-full bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 disabled:opacity-35 disabled:cursor-not-allowed text-slate-950 font-black py-3.5 rounded-2xl text-xs uppercase tracking-wider shadow-lg shadow-emerald-500/15 transition active:scale-[0.99]">
-              Clock In
-            </button>
-            <button id="uiEmpClockOutBtn" type="button" onclick="initiatePunch('OUT')" disabled
-              class="hidden w-full bg-gradient-to-r from-amber-400 to-orange-400 hover:from-amber-300 hover:to-orange-300 disabled:opacity-35 disabled:cursor-not-allowed text-slate-950 font-black py-3.5 rounded-2xl text-xs uppercase tracking-wider shadow-lg shadow-amber-500/15 transition active:scale-[0.99]">
-              Clock Out
+      <!-- Top Status Card -->
+      <div class="absolute top-3 left-3 right-3 z-10 bg-slate-900/95 backdrop-blur border border-slate-700/90 rounded-2xl shadow-xl overflow-hidden">
+        <div class="flex items-center justify-between px-3.5 py-2 border-b border-slate-800 text-[11px] text-slate-400">
+          <span id="uiEmpLastPunch" class="truncate">Last out: --</span>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <span id="uiEmpDayBadge" class="hidden px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/30"></span>
+            <button type="button" onclick="refreshGPS()" class="font-bold text-cyan-400 hover:text-cyan-300 px-2 py-0.5 rounded-md bg-cyan-500/10">
+              GPS
             </button>
           </div>
         </div>
-      </div>
 
-      <!-- Monthly Summary -->
-      <div class="grid grid-cols-3 gap-2.5 sm:gap-3">
-        <div class="glass-panel rounded-2xl p-3.5 text-center border-t-2 border-t-emerald-400/70">
-          <p class="text-[10px] text-slate-400 uppercase font-extrabold tracking-wider">Present</p>
-          <p id="uiEmpStatPresent" class="text-lg sm:text-xl font-black font-mono text-emerald-400 mt-1">0</p>
-        </div>
-        <div class="glass-panel rounded-2xl p-3.5 text-center border-t-2 border-t-cyan-400/70">
-          <p class="text-[10px] text-slate-400 uppercase font-extrabold tracking-wider">Overtime</p>
-          <p id="uiEmpStatOT" class="text-lg sm:text-xl font-black font-mono text-cyan-300 mt-1">00h:00m</p>
-        </div>
-        <div class="glass-panel rounded-2xl p-3.5 text-center border-t-2 border-t-slate-300/60">
-          <p class="text-[10px] text-slate-400 uppercase font-extrabold tracking-wider">Worked</p>
-          <p id="uiEmpStatWorked" class="text-lg sm:text-xl font-black font-mono text-white mt-1">00h:00m</p>
-        </div>
-      </div>
-
-      <!-- Selfie Drawer -->
-      <div id="uiSelfieDrawer" class="hidden glass-panel border-cyan-400/40 rounded-3xl p-4 sm:p-5 space-y-4">
-        <div class="flex items-center justify-between border-b border-slate-800/80 pb-3">
-          <div>
-            <h3 id="uiSelfieTitle" class="text-xs font-black uppercase tracking-wider text-cyan-300">Selfie Check</h3>
-            <p class="text-[10px] text-slate-400 mt-0.5">Align face inside frame • Auto-stamped with IST</p>
+        <div class="flex items-center justify-between px-3.5 py-2.5 gap-2">
+          <div class="min-w-0">
+            <p id="uiEmpZoneBadge" class="text-[10px] font-extrabold uppercase tracking-wider text-rose-400">CHECKING ZONE...</p>
+            <p id="uiEmpSiteTitle" class="text-sm font-bold text-white truncate">Loading Site...</p>
+            <p id="uiEmpZoneDetail" class="text-[11px] text-slate-400 truncate">Verifying location...</p>
           </div>
-          <button type="button" onclick="cancelSelfieDrawer()" class="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white px-3 py-1 rounded-xl text-xs font-bold transition">
-            Cancel
-          </button>
-        </div>
-        <div class="relative w-64 h-64 sm:w-72 sm:h-72 mx-auto rounded-3xl overflow-hidden bg-slate-950 border-2 border-cyan-500/30 flex items-center justify-center shadow-2xl">
-          <div id="uiCameraPlaceholder" class="text-xs text-slate-400 font-medium">Starting camera...</div>
-          <video id="uiCameraVideo" autoplay playsinline muted class="hidden w-full h-full object-cover scale-x-[-1]"></video>
-          <img id="uiSelfieImg" alt="Captured selfie" class="hidden w-full h-full object-cover" />
-          <canvas id="uiSelfieCanvas" class="hidden"></canvas>
-        </div>
-        <div class="max-w-sm mx-auto space-y-2.5">
-          <button id="uiSnapBtn" type="button" onclick="captureSelfie()"
-            class="hidden w-full bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black py-3 rounded-2xl text-xs uppercase tracking-wider transition active:scale-[0.99]">
-            Capture Photo
-          </button>
-          <button id="uiConfirmPunchBtn" type="button" onclick="confirmPendingPunch()"
-            class="hidden w-full bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black py-3 rounded-2xl text-xs uppercase tracking-wider transition active:scale-[0.99]">
-            Confirm Punch
+          <button type="button" onclick="toggleEmpPanel('uiEmpProfilePanel')" class="shrink-0 text-xs font-bold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 rounded-xl">
+            Profile
           </button>
         </div>
       </div>
 
-      <!-- Menu / History & Export Panel -->
-      <div id="uiEmpMenuPanel" class="hidden glass-panel rounded-3xl p-4 sm:p-5 space-y-3.5">
-        <div class="flex items-center justify-between border-b border-slate-800/80 pb-3">
-          <div>
-            <h3 class="text-xs font-black uppercase tracking-wider text-cyan-300">Attendance History</h3>
-            <p id="uiEmpHistoryRange" class="text-[11px] font-mono text-slate-400 mt-0.5"></p>
-          </div>
-          <button type="button" onclick="closeEmpPanels()" class="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white px-3 py-1 rounded-xl text-xs font-bold">Close</button>
-        </div>
-
-        <div class="grid grid-cols-2 gap-2.5">
-          <div>
-            <label class="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">From Date</label>
-            <input id="uiEmpRangeStart" type="date" onchange="openHistoryDrawer(false)"
-              class="w-full glass-sub focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none" />
-          </div>
-          <div>
-            <label class="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">To Date</label>
-            <input id="uiEmpRangeEnd" type="date" onchange="openHistoryDrawer(false)"
-              class="w-full glass-sub focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none" />
-          </div>
-        </div>
-
-        <div class="grid grid-cols-2 gap-2.5">
-          <button type="button" onclick="exportMyAttendancePDF()"
-            class="bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 font-black py-2.5 rounded-xl text-xs transition active:scale-[0.99]">
-            Download PDF
-          </button>
-          <button type="button" onclick="exportMyAttendanceReport()"
-            class="bg-slate-800/90 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 font-extrabold py-2.5 rounded-xl text-xs transition active:scale-[0.99]">
-            Download Excel
-          </button>
-        </div>
-
-        <div id="uiEmpHistoryList" class="space-y-2 max-h-80 overflow-y-auto pr-0.5 text-xs"></div>
+      <!-- Toast Message -->
+      <div id="uiEmpToast" class="hidden absolute bottom-32 left-3 right-3 z-20 bg-slate-900 border border-slate-700 text-white px-3.5 py-2.5 rounded-xl text-xs shadow-xl flex items-center justify-between gap-2">
+        <p id="uiEmpToastText"></p>
+        <button type="button" onclick="document.getElementById('uiEmpToast').classList.add('hidden')" class="text-slate-400 hover:text-white font-bold">✕</button>
       </div>
 
-      <!-- Profile & PIN Panel -->
-      <div id="uiEmpProfilePanel" class="hidden glass-panel rounded-3xl p-4 sm:p-5 space-y-3.5">
-        <div class="flex items-center justify-between border-b border-slate-800/80 pb-3">
-          <h3 class="text-xs font-black uppercase tracking-wider text-cyan-300">Profile &amp; PIN Security</h3>
-          <button type="button" onclick="closeEmpPanels()" class="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white px-3 py-1 rounded-xl text-xs font-bold">Close</button>
+      <!-- Bottom Clock In / Out Bar -->
+      <div class="absolute bottom-16 left-3 right-3 z-10 flex items-center justify-between gap-2">
+        <div class="bg-slate-900/95 backdrop-blur border border-slate-800 px-3 py-2 rounded-xl text-xs max-w-[52%] shadow-lg">
+          <p id="uiEmpShortName" class="font-bold text-white truncate">Employee</p>
+          <p id="uiGpsReadout" class="text-[10px] text-slate-400 truncate">Checking GPS...</p>
         </div>
-        <div class="glass-sub rounded-2xl p-3.5 text-xs space-y-1">
-          <p id="uiEmpShortName" class="font-extrabold text-white text-sm"></p>
-          <p id="uiEmpRoleText" class="text-cyan-300 font-semibold"></p>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <button id="uiEmpClockInBtn" type="button" disabled onclick="initiatePunch('IN')" class="bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:pointer-events-none text-slate-950 font-extrabold px-4 py-3 rounded-xl text-xs shadow-lg">
+            ▶ Clock In
+          </button>
+          <button id="uiEmpClockOutBtn" type="button" disabled onclick="initiatePunch('OUT')" class="hidden bg-amber-400 hover:bg-amber-300 disabled:opacity-40 disabled:pointer-events-none text-slate-950 font-extrabold px-4 py-3 rounded-xl text-xs shadow-lg">
+            ■ Clock Out
+          </button>
         </div>
-        <div class="space-y-2.5">
-          <p class="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">Change Security PIN</p>
-          <input id="uiEmpCurrPin" type="password" inputmode="numeric" placeholder="Current PIN"
-            class="w-full glass-sub focus:border-cyan-400 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white outline-none" />
-          <input id="uiEmpNewPin" type="password" inputmode="numeric" placeholder="New PIN (4–6 digits)"
-            class="w-full glass-sub focus:border-cyan-400 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white outline-none" />
-          <p id="uiEmpPinMsg" class="text-xs min-h-[1rem]"></p>
-          <button type="button" onclick="changeOwnPin()"
-            class="w-full bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black py-2.5 rounded-xl text-xs uppercase tracking-wider transition active:scale-[0.99]">
+      </div>
+
+      <!-- Employee Menu Panel -->
+      <div id="uiEmpMenuPanel" class="hidden absolute inset-x-0 bottom-14 z-20 bg-slate-900 border-t border-slate-700 rounded-t-2xl p-4 shadow-2xl space-y-3 max-h-[75vh] overflow-y-auto">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-2.5">
+          <div>
+            <p class="text-[10px] font-bold uppercase tracking-wider text-cyan-400">Menu</p>
+            <h2 class="text-sm font-extrabold text-white">History &amp; Timesheet Export</h2>
+            <p id="uiEmpHistoryRange" class="text-[11px] text-slate-400">Date Range</p>
+          </div>
+          <button type="button" onclick="closeEmpPanels()" class="text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 px-2.5 py-1 rounded-lg">
+            Close ✕
+          </button>
+        </div>
+
+        <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2.5">
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">From</label>
+              <input id="uiEmpRangeStart" type="date" onchange="openHistoryDrawer(false)" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+            </div>
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">To</label>
+              <input id="uiEmpRangeEnd" type="date" onchange="openHistoryDrawer(false)" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" onclick="exportMyAttendancePDF()" class="bg-rose-600 hover:bg-rose-500 text-white font-bold py-2 rounded-lg text-xs">
+              PDF Sheet
+            </button>
+            <button type="button" onclick="exportMyAttendanceReport()" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 font-bold py-2 rounded-lg text-xs">
+              Excel (.xlsx)
+            </button>
+          </div>
+        </div>
+
+        <div id="uiEmpHistoryList" class="space-y-1.5 text-xs"></div>
+      </div>
+
+      <!-- Employee Profile Panel -->
+      <div id="uiEmpProfilePanel" class="hidden absolute inset-x-0 bottom-14 z-20 bg-slate-900 border-t border-slate-700 rounded-t-2xl p-4 shadow-2xl space-y-3 max-h-[75vh] overflow-y-auto">
+        <div class="flex items-start justify-between border-b border-slate-800 pb-2.5">
+          <div>
+            <p class="text-[10px] font-bold uppercase tracking-wider text-cyan-400">Profile</p>
+            <h2 id="uiEmpFullName" class="text-sm font-extrabold text-white mt-0.5">Employee</h2>
+            <p id="uiEmpRoleText" class="text-xs text-cyan-300 font-semibold">Role: Employee</p>
+            <p id="uiEmpSiteMeta" class="text-[11px] text-slate-400 mt-0.5">Site: Loading...</p>
+          </div>
+          <button type="button" onclick="closeEmpPanels()" class="text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 px-2.5 py-1 rounded-lg">
+            Close ✕
+          </button>
+        </div>
+
+        <div class="flex items-center justify-between gap-2">
+          <span id="uiEmpTodayStatus" class="text-[11px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-400/30 px-2.5 py-1 rounded-lg">
+            Not Punched
+          </span>
+          <button type="button" onclick="openSelfieDrawer(null)" class="text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3 py-1 rounded-lg">
+            Test Selfie
+          </button>
+        </div>
+
+        <div class="grid grid-cols-3 gap-2 text-center">
+          <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
+            <p id="uiEmpStatPresent" class="text-base font-extrabold text-emerald-400">0</p>
+            <p class="text-[10px] text-slate-400">Present</p>
+          </div>
+          <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
+            <p id="uiEmpStatOT" class="text-base font-extrabold text-amber-400">00h:00m</p>
+            <p class="text-[10px] text-slate-400">Overtime</p>
+          </div>
+          <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
+            <p id="uiEmpStatWorked" class="text-base font-extrabold text-cyan-400">00h:00m</p>
+            <p class="text-[10px] text-slate-400">Worked</p>
+          </div>
+        </div>
+
+        <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
+          <h3 class="text-xs font-bold text-white">Change PIN</h3>
+          <div class="grid grid-cols-2 gap-2">
+            <input id="uiEmpCurrPin" type="password" inputmode="numeric" maxlength="6" placeholder="Current PIN" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white" />
+            <input id="uiEmpNewPin" type="password" inputmode="numeric" maxlength="6" placeholder="New PIN" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white" />
+          </div>
+          <button type="button" onclick="changeOwnPin()" class="w-full bg-slate-800 hover:bg-slate-700 text-cyan-300 font-bold py-2 rounded-lg text-xs">
             Update PIN
           </button>
+          <p id="uiEmpPinMsg" class="text-xs"></p>
         </div>
       </div>
+
+      <!-- Employee Bottom Nav -->
+      <nav class="absolute bottom-0 inset-x-0 z-30 bg-slate-950/95 backdrop-blur border-t border-slate-800 grid grid-cols-3 text-xs font-bold">
+        <button id="uiEmpNavClock" type="button" onclick="closeEmpPanels()" class="py-3 text-cyan-400 border-b-2 border-cyan-400">
+          Clock
+        </button>
+        <button id="uiEmpNavMenu" type="button" onclick="openHistoryDrawer(true)" class="py-3 text-slate-400 hover:text-white">
+          Menu
+        </button>
+        <button id="uiEmpNavProfile" type="button" onclick="toggleEmpPanel('uiEmpProfilePanel')" class="py-3 text-slate-400 hover:text-white">
+          Profile
+        </button>
+      </nav>
     </section>
 
-    <!-- SUPERVISOR SCREEN -->
-    <section id="uiSupScreen" class="hidden space-y-3.5">
-      <!-- Landing -->
-      <div id="uiSupLandingSec" class="ui-sup-sec space-y-3.5">
-        <div class="glass-panel rounded-2xl p-4 flex items-center justify-between gap-3 border-l-4 border-l-amber-400">
-          <div class="min-w-0">
-            <span class="text-[9px] font-extrabold uppercase tracking-widest text-amber-300/90">Supervisor Command</span>
-            <h2 id="uiSupName" class="text-sm sm:text-base font-extrabold text-white truncate mt-0.5">Supervisor</h2>
-            <p id="uiSupSiteBanner" class="text-[11px] text-slate-300 truncate mt-0.5">Site</p>
-          </div>
-          <button type="button" onclick="refreshSupervisorGPS()"
-            class="bg-slate-800/90 hover:bg-slate-700 border border-amber-400/35 px-3 py-2 rounded-xl text-[11px] font-extrabold text-amber-300 shrink-0 transition active:scale-95">
-            GPS
+    <!-- LIVE SELFIE DRAWER -->
+    <div id="uiSelfieDrawer" class="hidden fixed inset-x-0 bottom-0 z-50 bg-slate-900 border-t border-slate-700 rounded-t-2xl p-4 shadow-2xl max-w-md mx-auto">
+      <div class="flex items-center justify-between mb-2.5">
+        <div>
+          <h3 id="uiSelfieTitle" class="text-sm font-bold text-white">Live Selfie</h3>
+          <p class="text-[11px] text-slate-400">Capture live photo inside site geofence</p>
+        </div>
+        <button type="button" onclick="cancelSelfieDrawer()" class="text-xs font-semibold text-slate-400 hover:text-white px-2 py-1">
+          Close ✕
+        </button>
+      </div>
+
+      <div class="w-40 h-40 mx-auto bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden flex items-center justify-center mb-3">
+        <p id="uiCameraPlaceholder" class="text-[11px] text-slate-400 px-3 text-center">Tap Open Camera</p>
+        <video id="uiCameraVideo" autoplay playsinline class="hidden w-full h-full object-cover scale-x-[-1]"></video>
+        <img id="uiSelfieImg" alt="Captured selfie" class="hidden w-full h-full object-cover" />
+      </div>
+      <canvas id="uiSelfieCanvas" class="hidden"></canvas>
+
+      <div class="flex justify-center gap-2 mb-3">
+        <button type="button" onclick="startCamera()" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3.5 py-2 rounded-xl text-xs font-semibold">
+          Open Camera
+        </button>
+        <button id="uiSnapBtn" type="button" onclick="captureSelfie()" class="hidden bg-cyan-500 hover:bg-cyan-400 text-slate-950 px-3.5 py-2 rounded-xl text-xs font-bold">
+          Capture
+        </button>
+      </div>
+
+      <button id="uiConfirmPunchBtn" type="button" onclick="confirmPendingPunch()" class="hidden w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold py-2.5 rounded-xl text-xs">
+        Confirm Punch
+      </button>
+    </div>
+
+    <!-- SUPERVISOR VIEW -->
+    <section id="uiSupScreen" class="hidden space-y-3.5 pb-16">
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <span class="text-[10px] font-bold uppercase tracking-wider text-amber-400">Supervisor • Own Entry</span>
+          <p id="uiSupSiteBanner" class="text-xs font-bold text-white truncate">Site: Loading...</p>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" onclick="setSupervisorSection('uiSupMenuSec')" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 px-2.5 py-1.5 rounded-xl text-xs font-bold">
+            Menu
+          </button>
+          <button type="button" onclick="setSupervisorSection('uiSupProfileSec')" class="bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 text-cyan-300 px-2.5 py-1.5 rounded-xl text-xs font-bold">
+            Profile
           </button>
         </div>
+      </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-12 gap-3.5">
-          <div class="md:col-span-7 glass-panel rounded-2xl overflow-hidden flex flex-col">
-            <div id="uiSupMap" class="h-48 sm:h-52 w-full"></div>
-            <div class="p-3.5 border-t border-slate-800/80 bg-slate-950/40 flex items-center justify-between gap-2">
-              <div>
-                <span id="uiSupZoneBadge" class="text-[10px] font-black uppercase tracking-wider text-slate-400">CHECKING</span>
-                <p id="uiSupGeoDetail" class="text-[11px] text-slate-400 mt-0.5">Waiting for GPS...</p>
-              </div>
-              <span id="uiSupStatusLabel" class="text-xs font-extrabold text-cyan-300 shrink-0">Not Punched Today</span>
+      <!-- Landing Section: Own Entry Only -->
+      <div id="uiSupLandingSec" class="ui-sup-sec space-y-3.5">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p id="uiSupZoneBadge" class="text-[10px] font-extrabold uppercase tracking-wider text-rose-400">CHECKING ZONE...</p>
+              <h2 class="text-sm font-extrabold text-white">My Clock In / Out</h2>
+              <p id="uiSupGeoDetail" class="text-[11px] text-slate-400 mt-0.5">Checking GPS...</p>
+            </div>
+            <button type="button" onclick="refreshSupervisorGPS()" class="text-xs font-bold text-cyan-400 bg-cyan-500/10 border border-cyan-400/30 px-2.5 py-1 rounded-lg">
+              Refresh GPS
+            </button>
+          </div>
+
+          <div class="w-full h-44 rounded-xl overflow-hidden border border-slate-800 bg-slate-950 relative z-0">
+            <div id="uiSupMap"></div>
+          </div>
+
+          <div class="flex items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2.5">
+            <span id="uiSupStatusLabel" class="text-xs font-semibold text-slate-300">Not Punched Today</span>
+            <div class="flex items-center gap-2 shrink-0">
+              <button id="uiSupClockInBtn" type="button" disabled onclick="initiatePunch('IN')" class="bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:pointer-events-none text-slate-950 font-extrabold px-3.5 py-2 rounded-xl text-xs">
+                ▶ Clock In
+              </button>
+              <button id="uiSupClockOutBtn" type="button" disabled onclick="initiatePunch('OUT')" class="hidden bg-amber-400 hover:bg-amber-300 disabled:opacity-40 disabled:pointer-events-none text-slate-950 font-extrabold px-3.5 py-2 rounded-xl text-xs">
+                ■ Clock Out
+              </button>
             </div>
           </div>
 
-          <div class="md:col-span-5 glass-panel rounded-2xl p-4 flex flex-col justify-between space-y-3">
-            <div class="space-y-2.5">
-              <p class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Supervisor Punch</p>
-              <p id="uiSupPunchMsg" class="text-xs min-h-[1rem]"></p>
-              <div class="grid grid-cols-2 gap-2">
-                <button id="uiSupClockInBtn" type="button" onclick="initiatePunch('IN')" disabled
-                  class="bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 disabled:opacity-35 text-slate-950 font-black py-3 rounded-xl text-xs uppercase transition active:scale-[0.99]">
-                  Clock In
-                </button>
-                <button id="uiSupClockOutBtn" type="button" onclick="initiatePunch('OUT')" disabled
-                  class="hidden bg-gradient-to-r from-amber-400 to-orange-400 hover:from-amber-300 hover:to-orange-300 disabled:opacity-35 text-slate-950 font-black py-3 rounded-xl text-xs uppercase transition active:scale-[0.99]">
-                  Clock Out
-                </button>
-              </div>
-            </div>
-            <div id="uiSupOwnEntryBox"></div>
+          <p id="uiSupPunchMsg" class="text-xs min-h-[1rem]"></p>
+        </div>
+
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">My Entry Today</h3>
+            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300">Personal</span>
+          </div>
+          <div id="uiSupOwnEntryBox">
+            <p class="text-xs text-slate-400">No punch recorded today.</p>
           </div>
         </div>
       </div>
 
-      <!-- Supervisor Menu -->
+      <!-- Supervisor Menu Section -->
       <div id="uiSupMenuSec" class="ui-sup-sec hidden space-y-3.5">
-        <div class="glass-panel rounded-2xl p-1.5 grid grid-cols-4 gap-1.5 text-[11px] font-extrabold">
-          <button id="uiSupTabManual" type="button" onclick="switchSupMenuTab('uiSupManualPanel')" class="bg-cyan-400 text-slate-950 py-2.5 px-1.5 rounded-xl transition">Manual</button>
-          <button id="uiSupTabHolidays" type="button" onclick="switchSupMenuTab('uiSupHolidaysPanel')" class="bg-slate-800/70 hover:bg-slate-800 text-slate-300 py-2.5 px-1.5 rounded-xl transition">Holidays</button>
-          <button id="uiSupTabLogs" type="button" onclick="switchSupMenuTab('uiSupLogsPanel')" class="bg-slate-800/70 hover:bg-slate-800 text-slate-300 py-2.5 px-1.5 rounded-xl transition">Crew Logs</button>
-          <button id="uiSupTabHistory" type="button" onclick="switchSupMenuTab('uiSupHistoryPanel')" class="bg-slate-800/70 hover:bg-slate-800 text-slate-300 py-2.5 px-1.5 rounded-xl transition">My Sheet</button>
-        </div>
-
-        <!-- Manual Crew Punch -->
-        <div id="uiSupManualPanel" class="ui-sup-panel glass-panel rounded-3xl p-4 sm:p-5 space-y-3">
-          <h3 class="text-xs font-black uppercase tracking-wider text-cyan-300">Manual Crew Entry</h3>
-          <select id="uiSupCrewSelect" class="w-full glass-sub focus:border-cyan-400 rounded-xl px-3.5 py-2.5 text-xs text-white outline-none"></select>
-          <div class="grid grid-cols-2 gap-2.5">
-            <select id="uiSupManualType" class="glass-sub focus:border-cyan-400 rounded-xl px-3 py-2.5 text-xs text-white outline-none">
-              <option value="IN">Clock In</option>
-              <option value="OUT">Clock Out</option>
-            </select>
-            <select id="uiSupManualStatus" class="glass-sub focus:border-cyan-400 rounded-xl px-3 py-2.5 text-xs text-white outline-none">
-              <option value="Present">Present</option>
-              <option value="Late">Late</option>
-              <option value="Overtime">Overtime</option>
-            </select>
-          </div>
-          <input id="uiSupManualRemark" type="text" placeholder="Remark (optional)"
-            class="w-full glass-sub focus:border-cyan-400 rounded-xl px-3.5 py-2.5 text-xs text-white outline-none" />
-          <p id="uiSupManualMsg" class="text-xs min-h-[1rem]"></p>
-          <button type="button" onclick="submitManualAttendance()"
-            class="w-full bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 font-black py-3 rounded-xl text-xs uppercase tracking-wider transition active:scale-[0.99]">
-            Save Manual Punch
+        <div class="flex items-center justify-between">
+          <h2 class="text-xs font-extrabold uppercase tracking-wider text-cyan-400">Supervisor Menu</h2>
+          <button type="button" onclick="setSupervisorSection('uiSupLandingSec')" class="text-xs font-bold text-slate-200 bg-slate-800 hover:bg-slate-700 px-3 py-1 rounded-lg">
+            ← My Entry
           </button>
         </div>
 
-        <!-- Site Holidays -->
-        <div id="uiSupHolidaysPanel" class="ui-sup-panel hidden glass-panel rounded-3xl p-4 sm:p-5 space-y-3.5">
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-black uppercase tracking-wider text-cyan-300">Site Holidays</h3>
-            <span id="uiSupHolSiteTag" class="text-[11px] bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2.5 py-0.5 rounded-full font-bold"></span>
+        <div class="grid grid-cols-4 gap-1.5 text-[11px] font-bold">
+          <button id="uiSupTabManual" type="button" onclick="switchSupMenuTab('uiSupManualPanel')" class="bg-cyan-500 text-slate-950 py-2 px-1 rounded-xl">Manual</button>
+          <button id="uiSupTabHolidays" type="button" onclick="switchSupMenuTab('uiSupHolidaysPanel')" class="bg-slate-800 text-slate-300 py-2 px-1 rounded-xl">Holidays</button>
+          <button id="uiSupTabLogs" type="button" onclick="switchSupMenuTab('uiSupLogsPanel')" class="bg-slate-800 text-slate-300 py-2 px-1 rounded-xl">Site Logs</button>
+          <button id="uiSupTabHistory" type="button" onclick="switchSupMenuTab('uiSupHistoryPanel')" class="bg-slate-800 text-slate-300 py-2 px-1 rounded-xl">My OT</button>
+        </div>
+
+        <!-- Manual Entry -->
+        <div id="uiSupManualPanel" class="ui-sup-panel bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+          <h3 class="text-sm font-bold text-white">Manual Attendance Entry</h3>
+          <div>
+            <label class="block text-[11px] text-slate-400 mb-1">Site Crew</label>
+            <select id="uiSupCrewSelect" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white"></select>
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <input id="uiSupHolTitle" type="text" placeholder="Holiday title"
-              class="glass-sub focus:border-cyan-400 rounded-xl px-3 py-2.5 text-xs text-white outline-none" />
-            <input id="uiSupHolDate" type="date"
-              class="glass-sub focus:border-cyan-400 rounded-xl px-3 py-2.5 text-xs text-white outline-none" />
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Action</label>
+              <select id="uiSupManualType" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white">
+                <option value="IN">Clock In</option>
+                <option value="OUT">Clock Out</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Status</label>
+              <select id="uiSupManualStatus" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white">
+                <option value="Present">Present</option>
+                <option value="Late">Late</option>
+                <option value="Half Day">Half Day</option>
+                <option value="Overtime">Overtime (Sunday/Holiday)</option>
+              </select>
+            </div>
           </div>
-          <p id="uiSupHolMsg" class="text-xs min-h-[1rem]"></p>
-          <button type="button" onclick="addSupervisorSiteHoliday()"
-            class="w-full bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black py-2.5 rounded-xl text-xs uppercase tracking-wider transition active:scale-[0.99]">
-            Add Site Holiday
+          <div>
+            <label class="block text-[11px] text-slate-400 mb-1">Remark</label>
+            <input id="uiSupManualRemark" type="text" placeholder="Reason for manual entry" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white" />
+          </div>
+          <button type="button" onclick="submitManualAttendance()" class="w-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold py-2.5 rounded-xl text-xs">
+            Save Manual Entry
           </button>
-          <div id="uiSupHolidayList" class="space-y-2 max-h-64 overflow-y-auto"></div>
+          <p id="uiSupManualMsg" class="text-xs"></p>
         </div>
 
-        <!-- Today's Crew Logs -->
-        <div id="uiSupLogsPanel" class="ui-sup-panel hidden glass-panel rounded-3xl p-4 sm:p-5 space-y-3">
-          <h3 class="text-xs font-black uppercase tracking-wider text-cyan-300">Today's Site Logs</h3>
-          <div id="uiSupSiteLogsList" class="space-y-2 max-h-80 overflow-y-auto"></div>
-        </div>
-
-        <!-- Supervisor Self Sheet & Export -->
-        <div id="uiSupHistoryPanel" class="ui-sup-panel hidden glass-panel rounded-3xl p-4 sm:p-5 space-y-3.5">
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-black uppercase tracking-wider text-cyan-300">My Attendance Sheet</h3>
-            <span id="uiSupHistRangeLabel" class="text-[11px] font-mono text-slate-400"></span>
+        <!-- Own Site Holidays -->
+        <div id="uiSupHolidaysPanel" class="ui-sup-panel hidden space-y-3">
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-bold text-white">Add Holiday (Own Site)</h3>
+              <span id="uiSupHolSiteTag" class="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-400/30">
+                Own Site
+              </span>
+            </div>
+            <input id="uiSupHolTitle" type="text" placeholder="Holiday title (e.g. Feeder Maintenance / Local Holiday)" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white" />
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Date</label>
+              <input id="uiSupHolDate" type="date" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white" />
+            </div>
+            <button type="button" onclick="addSupervisorSiteHoliday()" class="w-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold py-2.5 rounded-xl text-xs">
+              Add Site Holiday
+            </button>
+            <p id="uiSupHolMsg" class="text-xs min-h-[1rem]"></p>
           </div>
-          <div class="grid grid-cols-2 gap-2.5">
-            <input id="uiSupHistStart" type="date" onchange="loadSupervisorSelfHistory(false)"
-              class="glass-sub focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none" />
-            <input id="uiSupHistEnd" type="date" onchange="loadSupervisorSelfHistory(false)"
-              class="glass-sub focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none" />
+
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2">
+            <h4 class="text-xs font-bold uppercase tracking-wider text-slate-300">My Site Holidays</h4>
+            <div id="uiSupHolidayList" class="space-y-2"></div>
+          </div>
+        </div>
+
+        <!-- Site Logs -->
+        <div id="uiSupLogsPanel" class="ui-sup-panel hidden bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2">
+          <h3 class="text-sm font-bold text-white">Today's Site Logs</h3>
+          <div id="uiSupSiteLogsList" class="space-y-2"></div>
+        </div>
+
+        <!-- Supervisor History & OT -->
+        <div id="uiSupHistoryPanel" class="ui-sup-panel hidden bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold text-white">My Attendance &amp; OT</h3>
+              <p id="uiSupHistRangeLabel" class="text-[11px] text-slate-400">Range</p>
+            </div>
+            <button type="button" onclick="loadSupervisorSelfHistory(true)" class="text-xs font-bold text-cyan-400 bg-cyan-500/10 px-2.5 py-1 rounded-lg">
+              Reset
+            </button>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">From</label>
+              <input id="uiSupHistStart" type="date" onchange="loadSupervisorSelfHistory(false)" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+            </div>
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">To</label>
+              <input id="uiSupHistEnd" type="date" onchange="loadSupervisorSelfHistory(false)" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" onclick="exportSupervisorAttendancePDF()" class="bg-rose-600 hover:bg-rose-500 text-white font-bold py-2 rounded-lg text-xs">
+              PDF Sheet
+            </button>
+            <button type="button" onclick="exportSupervisorAttendanceXLSX()" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 font-bold py-2 rounded-lg text-xs">
+              Excel (.xlsx)
+            </button>
           </div>
           <div class="grid grid-cols-3 gap-2 text-center">
-            <div class="glass-sub rounded-xl p-2.5 border-t-2 border-t-emerald-400/70">
-              <p class="text-[10px] text-slate-400 uppercase font-bold">Present</p>
-              <p id="uiSupStatPresent" class="text-xs font-black font-mono text-emerald-400 mt-0.5">0</p>
+            <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2">
+              <p id="uiSupStatPresent" class="text-sm font-extrabold text-emerald-400">0</p>
+              <p class="text-[10px] text-slate-400">Present</p>
             </div>
-            <div class="glass-sub rounded-xl p-2.5 border-t-2 border-t-slate-300/60">
-              <p class="text-[10px] text-slate-400 uppercase font-bold">Worked</p>
-              <p id="uiSupStatWorked" class="text-xs font-black font-mono text-white mt-0.5">00h:00m</p>
+            <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2">
+              <p id="uiSupStatWorked" class="text-sm font-extrabold text-cyan-400">00h:00m</p>
+              <p class="text-[10px] text-slate-400">Worked</p>
             </div>
-            <div class="glass-sub rounded-xl p-2.5 border-t-2 border-t-cyan-400/70">
-              <p class="text-[10px] text-slate-400 uppercase font-bold">OT</p>
-              <p id="uiSupStatOT" class="text-xs font-black font-mono text-cyan-300 mt-0.5">00h:00m</p>
+            <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2">
+              <p id="uiSupStatOT" class="text-sm font-extrabold text-amber-400">00h:00m</p>
+              <p class="text-[10px] text-slate-400">OT</p>
             </div>
           </div>
-          <div class="grid grid-cols-2 gap-2.5">
-            <button type="button" onclick="exportSupervisorAttendancePDF()"
-              class="bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black py-2.5 rounded-xl text-xs transition active:scale-[0.99]">
-              Download PDF
-            </button>
-            <button type="button" onclick="exportSupervisorAttendanceXLSX()"
-              class="bg-slate-800/90 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 font-extrabold py-2.5 rounded-xl text-xs transition active:scale-[0.99]">
-              Download Excel
-            </button>
-          </div>
-          <div id="uiSupHistoryList" class="space-y-2 max-h-64 overflow-y-auto text-xs"></div>
+          <div id="uiSupHistoryList" class="space-y-1.5 text-xs max-h-56 overflow-y-auto"></div>
         </div>
       </div>
 
-      <!-- Supervisor Profile -->
-      <div id="uiSupProfileSec" class="ui-sup-sec hidden glass-panel rounded-3xl p-4 sm:p-5 space-y-3.5">
-        <h3 class="text-xs font-black uppercase tracking-wider text-cyan-300">Supervisor Profile &amp; PIN</h3>
-        <p id="uiSupSiteInfo" class="text-xs glass-sub rounded-xl p-3 text-slate-200 font-semibold"></p>
-        <input id="uiSupCurrPin" type="password" inputmode="numeric" placeholder="Current PIN"
-          class="w-full glass-sub focus:border-cyan-400 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white outline-none" />
-        <input id="uiSupNewPin" type="password" inputmode="numeric" placeholder="New PIN (4–6 digits)"
-          class="w-full glass-sub focus:border-cyan-400 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white outline-none" />
-        <p id="uiSupPinMsg" class="text-xs min-h-[1rem]"></p>
-        <button type="button" onclick="changeSupervisorPin()"
-          class="w-full bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black py-2.5 rounded-xl text-xs uppercase tracking-wider transition active:scale-[0.99]">
-          Update PIN
-        </button>
+      <!-- Supervisor Profile Section -->
+      <div id="uiSupProfileSec" class="ui-sup-sec hidden space-y-3.5">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xs font-extrabold uppercase tracking-wider text-cyan-400">Supervisor Profile</h2>
+          <button type="button" onclick="setSupervisorSection('uiSupLandingSec')" class="text-xs font-bold text-slate-200 bg-slate-800 hover:bg-slate-700 px-3 py-1 rounded-lg">
+            ← My Entry
+          </button>
+        </div>
+
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex items-start justify-between gap-2">
+          <div>
+            <h3 id="uiSupName" class="text-sm font-extrabold text-white">Supervisor</h3>
+            <p id="uiSupSiteInfo" class="text-xs text-slate-400 mt-0.5">Site: Loading...</p>
+          </div>
+          <span class="text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-400/30 px-2.5 py-1 rounded-lg">
+            Supervisor
+          </span>
+        </div>
+
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2.5">
+          <h3 class="text-xs font-bold text-white">Change PIN</h3>
+          <div class="grid grid-cols-2 gap-2">
+            <input id="uiSupCurrPin" type="password" inputmode="numeric" maxlength="6" placeholder="Current PIN" class="bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white" />
+            <input id="uiSupNewPin" type="password" inputmode="numeric" maxlength="6" placeholder="New PIN" class="bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white" />
+          </div>
+          <button type="button" onclick="changeSupervisorPin()" class="w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 font-bold py-2 rounded-xl text-xs">
+            Update PIN
+          </button>
+          <p id="uiSupPinMsg" class="text-xs min-h-[1rem]"></p>
+        </div>
       </div>
+
+      <!-- Supervisor Bottom Nav -->
+      <nav class="fixed bottom-0 inset-x-0 z-30 bg-slate-950/95 backdrop-blur border-t border-slate-800 max-w-md mx-auto grid grid-cols-3 text-xs font-bold">
+        <button id="uiSupNavLanding" type="button" onclick="setSupervisorSection('uiSupLandingSec')" class="py-3 text-cyan-400 border-b-2 border-cyan-400">
+          My Entry
+        </button>
+        <button id="uiSupNavMenu" type="button" onclick="setSupervisorSection('uiSupMenuSec')" class="py-3 text-slate-400 hover:text-white">
+          Menu
+        </button>
+        <button id="uiSupNavProfile" type="button" onclick="setSupervisorSection('uiSupProfileSec')" class="py-3 text-slate-400 hover:text-white">
+          Profile
+        </button>
+      </nav>
     </section>
 
-    <!-- ADMIN SCREEN -->
-    <section id="uiAdminScreen" class="hidden space-y-3.5">
-      <!-- Top Bar -->
-      <div class="glass-panel rounded-2xl p-4 flex items-center justify-between gap-3">
-        <div>
-          <span class="text-[9px] font-extrabold uppercase tracking-widest text-cyan-400">Operations Control</span>
-          <h2 class="text-sm sm:text-base font-black text-white mt-0.5">Admin Console</h2>
-          <p id="uiAdminDayStatus" class="text-[11px] font-mono text-cyan-300 font-semibold mt-0.5">Working Day</p>
+    <!-- ADMIN VIEW -->
+    <section id="uiAdminScreen" class="hidden space-y-4">
+      <div class="grid grid-cols-4 gap-2 text-center">
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+          <p id="uiKpiStaff" class="text-base font-extrabold text-white">0</p>
+          <p class="text-[10px] text-slate-400">Staff</p>
         </div>
-        <button type="button" onclick="loadAdminDashboard()"
-          class="bg-slate-800/90 hover:bg-slate-700 border border-cyan-500/30 px-3.5 py-2 rounded-xl text-[11px] font-extrabold text-cyan-300 transition active:scale-95">
-          Refresh Data
-        </button>
-      </div>
-
-      <!-- KPI Strip -->
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
-        <div class="glass-panel rounded-2xl p-3 border-t-2 border-t-sky-400/70">
-          <p class="text-[10px] text-slate-400 uppercase font-extrabold tracking-wider">Active Crew</p>
-          <p id="uiKpiStaff" class="text-base sm:text-lg font-black font-mono text-white mt-0.5">0</p>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+          <p id="uiKpiPresent" class="text-base font-extrabold text-emerald-400">0</p>
+          <p class="text-[10px] text-slate-400">Present</p>
         </div>
-        <div class="glass-panel rounded-2xl p-3 border-t-2 border-t-emerald-400/70">
-          <p class="text-[10px] text-slate-400 uppercase font-extrabold tracking-wider">Present Today</p>
-          <p id="uiKpiPresent" class="text-base sm:text-lg font-black font-mono text-emerald-400 mt-0.5">0</p>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+          <p id="uiKpiLeave" class="text-base font-extrabold text-rose-400">0</p>
+          <p class="text-[10px] text-slate-400">Leave</p>
         </div>
-        <div class="glass-panel rounded-2xl p-3 border-t-2 border-t-rose-400/70">
-          <p class="text-[10px] text-slate-400 uppercase font-extrabold tracking-wider">Absent Today</p>
-          <p id="uiKpiLeave" class="text-base sm:text-lg font-black font-mono text-rose-400 mt-0.5">0</p>
-        </div>
-        <div class="glass-panel rounded-2xl p-3 border-t-2 border-t-amber-400/70">
-          <p class="text-[10px] text-slate-400 uppercase font-extrabold tracking-wider">Holidays</p>
-          <p id="uiKpiHolidays" class="text-base sm:text-lg font-black font-mono text-amber-300 mt-0.5">0</p>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+          <p id="uiKpiHolidays" class="text-base font-extrabold text-amber-400">0</p>
+          <p class="text-[10px] text-slate-400">Holidays</p>
         </div>
       </div>
 
-      <!-- Export Range Box -->
-      <div class="glass-panel rounded-2xl p-4 space-y-3">
-        <div class="flex items-center justify-between">
-          <p class="text-[11px] font-black uppercase tracking-wider text-cyan-300">Timesheet &amp; Payroll Exports</p>
-          <span class="text-[10px] font-mono text-slate-400">XLSX • CSV</span>
-        </div>
-        <div class="grid grid-cols-2 gap-2.5">
-          <input id="uiExportFrom" type="date" class="glass-sub focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none" />
-          <input id="uiExportTo" type="date" class="glass-sub focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none" />
-        </div>
-        <div class="grid grid-cols-2 gap-2.5">
-          <button type="button" onclick="exportSiteWorkbook()"
-            class="bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 font-black py-2.5 rounded-xl text-xs transition active:scale-[0.99]">
-            Export Excel (.xlsx)
-          </button>
-          <button type="button" onclick="exportCSV()"
-            class="bg-slate-800/90 hover:bg-slate-700 text-cyan-300 border border-cyan-500/30 font-extrabold py-2.5 rounded-xl text-xs transition active:scale-[0.99]">
-            Export CSV
-          </button>
-        </div>
+      <div class="grid grid-cols-4 gap-1.5 text-xs font-bold">
+        <button id="uiAdminTabLogs" type="button" onclick="switchTab('uiAdminLogsPanel')" class="bg-cyan-500 text-slate-950 py-2 px-1.5 rounded-xl">Logs</button>
+        <button id="uiAdminTabSites" type="button" onclick="switchTab('uiAdminSitesPanel')" class="bg-slate-800 text-slate-300 py-2 px-1.5 rounded-xl">Sites</button>
+        <button id="uiAdminTabStaff" type="button" onclick="switchTab('uiAdminStaffPanel')" class="bg-slate-800 text-slate-300 py-2 px-1.5 rounded-xl">Crew</button>
+        <button id="uiAdminTabHolidays" type="button" onclick="switchTab('uiAdminHolidaysPanel')" class="bg-slate-800 text-slate-300 py-2 px-1.5 rounded-xl">Holidays</button>
       </div>
 
-      <!-- Admin Tabs -->
-      <div class="glass-panel rounded-2xl p-1.5 grid grid-cols-4 gap-1.5 text-[11px] font-extrabold">
-        <button id="uiAdminTabLogs" type="button" onclick="switchTab('uiAdminLogsPanel')" class="bg-cyan-400 text-slate-950 py-2.5 px-1.5 rounded-xl transition">Logs</button>
-        <button id="uiAdminTabSites" type="button" onclick="switchTab('uiAdminSitesPanel')" class="bg-slate-800/70 hover:bg-slate-800 text-slate-300 py-2.5 px-1.5 rounded-xl transition">Sites</button>
-        <button id="uiAdminTabStaff" type="button" onclick="switchTab('uiAdminStaffPanel')" class="bg-slate-800/70 hover:bg-slate-800 text-slate-300 py-2.5 px-1.5 rounded-xl transition">Crew</button>
-        <button id="uiAdminTabHolidays" type="button" onclick="switchTab('uiAdminHolidaysPanel')" class="bg-slate-800/70 hover:bg-slate-800 text-slate-300 py-2.5 px-1.5 rounded-xl transition">Holidays</button>
-      </div>
-
-      <!-- Admin Logs Panel -->
-      <div id="uiAdminLogsPanel" class="ui-admin-panel glass-panel rounded-3xl p-4 sm:p-5 space-y-3.5">
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <input id="uiLogDateFilter" type="date" onchange="loadAdminLogsForDate()"
-            class="glass-sub focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none" />
-          <select id="uiLogSiteFilter" onchange="applyAdminLogFilters()"
-            class="glass-sub focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none">
-            <option value="">All Sites</option>
-          </select>
-          <select id="uiLogStatusFilter" onchange="applyAdminLogFilters()"
-            class="glass-sub focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none">
-            <option value="ALL">All Status</option>
-            <option value="ACTIVE">Active (No Out)</option>
-            <option value="LATE">Late</option>
-            <option value="OVERTIME">Overtime</option>
-            <option value="MANUAL">Manual</option>
-            <option value="EDITED">Edited</option>
-          </select>
-        </div>
-
-        <!-- Add / Update Entry Form -->
-        <div class="glass-sub rounded-2xl p-3.5 space-y-2.5">
-          <div class="flex items-center justify-between gap-2">
-            <p class="text-[11px] font-black uppercase tracking-wider text-cyan-300">+ Add / Update Entry</p>
-            <span class="text-[10px] text-slate-400">Upserts existing crew + date</span>
+      <!-- Admin Tab 1: Logs & Export -->
+      <div id="uiAdminLogsPanel" class="ui-admin-panel space-y-3">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Report Export</h3>
+            <span class="text-[10px] text-slate-400">IST</span>
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <select id="uiAddLogCrew" class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none"></select>
-            <input id="uiAddLogDate" type="date" class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none" />
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">From Date</label>
+              <input id="uiExportFrom" type="date" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+            </div>
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1">To Date</label>
+              <input id="uiExportTo" type="date" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+            </div>
           </div>
-          <div class="grid grid-cols-3 gap-2">
-            <input id="uiAddLogIn" type="text" placeholder="In HH:MM" value="09:00"
-              class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs font-mono text-white outline-none" />
-            <input id="uiAddLogOut" type="text" placeholder="Out HH:MM"
-              class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs font-mono text-white outline-none" />
-            <select id="uiAddLogStatus" class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs text-white outline-none">
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" onclick="exportSiteWorkbook()" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold py-2 rounded-xl text-xs">
+              Excel Workbook (.xlsx)
+            </button>
+            <button type="button" onclick="exportCSV()" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 font-bold py-2 rounded-xl text-xs">
+              CSV (.csv)
+            </button>
+          </div>
+        </div>
+
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Add / Update Attendance Entry</h3>
+            <span class="text-[10px] text-cyan-400">Updates if date exists</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <select id="uiAddLogCrew" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"></select>
+            <input id="uiAddLogDate" type="date" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <input id="uiAddLogIn" type="time" value="09:00" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+            <input id="uiAddLogOut" type="time" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+          </div>
+          <input id="uiAddLogRemark" type="text" placeholder="Reason / Remark (visible to employee)" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+          <div class="grid grid-cols-2 gap-2">
+            <select id="uiAddLogStatus" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
               <option value="Present">Present</option>
               <option value="Late">Late</option>
-              <option value="Overtime">Overtime</option>
+              <option value="Half Day">Half Day</option>
+              <option value="Overtime">Overtime (Sunday/Holiday)</option>
             </select>
+            <button type="button" onclick="addAttendanceEntry()" class="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold py-1.5 px-3 rounded-lg text-xs">
+              + Save Entry
+            </button>
           </div>
-          <input id="uiAddLogRemark" type="text" placeholder="Reason / Remark (shown to employee)"
-            class="w-full bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none" />
-          <p id="uiAddLogMsg" class="text-xs min-h-[1rem]"></p>
-          <button type="button" onclick="addAttendanceEntry()"
-            class="w-full bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 font-black py-2.5 rounded-xl text-xs uppercase tracking-wider transition active:scale-[0.99]">
-            Save Entry
-          </button>
+          <p id="uiAddLogMsg" class="text-xs"></p>
         </div>
 
-        <div id="uiAdminLogsList" class="space-y-2.5 max-h-[30rem] overflow-y-auto pr-0.5"></div>
+        <div class="grid grid-cols-3 gap-2">
+          <input id="uiLogDateFilter" type="date" onchange="loadAdminLogsForDate()" class="bg-slate-900 border border-slate-800 rounded-xl px-2 py-2 text-xs text-white" />
+          <select id="uiLogSiteFilter" onchange="applyAdminLogFilters()" class="bg-slate-900 border border-slate-800 rounded-xl px-2 py-2 text-xs text-white">
+            <option value="">All Sites</option>
+          </select>
+          <select id="uiLogStatusFilter" onchange="applyAdminLogFilters()" class="bg-slate-900 border border-slate-800 rounded-xl px-2 py-2 text-xs text-white">
+            <option value="ALL">All Statuses</option>
+            <option value="ACTIVE">Open / Active</option>
+            <option value="LATE">Late</option>
+            <option value="HALF DAY">Half Day</option>
+            <option value="AUTO-OUT">Auto-Out</option>
+            <option value="UPDATED">Updated</option>
+            <option value="EDITED">Edited</option>
+            <option value="MANUAL">Manual</option>
+          </select>
+        </div>
+
+        <div class="flex items-center justify-between">
+          <h3 id="uiAdminLogsTitle" class="text-xs font-bold uppercase tracking-wider text-slate-300">Attendance Punches</h3>
+          <span id="uiAdminDayStatus" class="text-[11px] text-slate-400"></span>
+        </div>
+        <div id="uiAdminLogsList" class="space-y-2"></div>
       </div>
 
-      <!-- Admin Sites Panel -->
-      <div id="uiAdminSitesPanel" class="ui-admin-panel hidden glass-panel rounded-3xl p-4 sm:p-5 space-y-3.5">
-        <div class="glass-sub rounded-2xl p-3.5 space-y-2.5">
-          <p class="text-[11px] font-black uppercase tracking-wider text-cyan-300">+ Add Geofenced Site</p>
-          <input id="uiSiteName" type="text" placeholder="Site Name"
-            class="w-full bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none" />
-          <div class="grid grid-cols-3 gap-2">
-            <input id="uiSiteLat" type="number" step="any" placeholder="Lat"
-              class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
-            <input id="uiSiteLng" type="number" step="any" placeholder="Lng"
-              class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
-            <input id="uiSiteRadius" type="number" value="150" placeholder="Radius m"
-              class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
+      <!-- Admin Tab 2: Sites & Shifts -->
+      <div id="uiAdminSitesPanel" class="ui-admin-panel hidden space-y-3.5">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+          <h3 class="text-sm font-bold text-white">Add Electrical Site / Substation</h3>
+          <input id="uiSiteName" type="text" placeholder="Site Name (e.g. 33kV Substation / Workshop)" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white" />
+          <div class="grid grid-cols-2 gap-2">
+            <input id="uiSiteLat" type="number" step="any" placeholder="Latitude" class="bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white" />
+            <input id="uiSiteLng" type="number" step="any" placeholder="Longitude" class="bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white" />
           </div>
-          <button type="button" onclick="fillCurrentCoords()"
-            class="w-full bg-slate-800/90 hover:bg-slate-700 text-cyan-300 border border-slate-700 py-2 rounded-xl text-xs font-bold transition">
-            Use Current GPS Coordinates
+          <button type="button" onclick="fillCurrentCoords()" class="text-xs font-semibold text-cyan-400 hover:underline">
+            Use Current GPS
           </button>
-          <div class="grid grid-cols-3 gap-2">
-            <input id="uiSiteStart" type="text" value="09:00" placeholder="Start HH:MM"
-              class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
-            <input id="uiSiteEnd" type="text" value="17:00" placeholder="End HH:MM"
-              class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
-            <input id="uiSiteAutoOut" type="text" value="20:00" placeholder="AutoOut HH:MM"
-              class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Shift Start (24h)</label>
+              <input id="uiSiteStart" type="time" value="09:00" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Shift End (24h)</label>
+              <input id="uiSiteEnd" type="time" value="17:00" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+            </div>
           </div>
-          <div class="grid grid-cols-3 gap-2">
-            <input id="uiSiteFlex" type="number" value="60" placeholder="Window ±m"
-              class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
-            <input id="uiSiteGrace" type="number" value="30" placeholder="OT Grace m"
-              class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
-            <input id="uiSiteHalfDay" type="number" value="240" placeholder="HalfDay m"
-              class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
+
+          <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 space-y-2">
+            <label class="flex items-center justify-between gap-2 text-xs font-bold text-cyan-300">
+              <span>Enforce Early/Late Entry Window</span>
+              <input id="uiSiteEnforceWindow" type="checkbox" checked class="rounded bg-slate-900 border-slate-700" />
+            </label>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1">Early/Late Window</label>
+                <select id="uiSiteFlex" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white">
+                  <option value="60" selected>±60m</option>
+                  <option value="30">±30m</option>
+                  <option value="15">±15m</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1">Radius (m)</label>
+                <input id="uiSiteRadius" type="number" value="150" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white" />
+              </div>
+            </div>
           </div>
-          <div class="flex flex-wrap gap-4 pt-1 text-[11px] font-medium text-slate-300">
-            <label class="flex items-center gap-1.5 cursor-pointer"><input id="uiSiteEnforceWindow" type="checkbox" checked class="accent-cyan-400 rounded" /> Entry Window</label>
-            <label class="flex items-center gap-1.5 cursor-pointer"><input id="uiSiteAutoOutEnabled" type="checkbox" checked class="accent-cyan-400 rounded" /> Auto Clock-Out</label>
-            <label class="flex items-center gap-1.5 cursor-pointer"><input id="uiSiteNextDay" type="checkbox" class="accent-cyan-400 rounded" /> Next-Day Out</label>
+
+          <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 space-y-2">
+            <label class="flex items-center justify-between gap-2 text-xs font-bold text-amber-300">
+              <span>Enable Auto Clock-Out</span>
+              <input id="uiSiteAutoOutEnabled" type="checkbox" checked class="rounded bg-slate-900 border-slate-700" />
+            </label>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1">Auto Clock-Out (24h)</label>
+                <input id="uiSiteAutoOut" type="time" value="20:00" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white" />
+              </div>
+              <div class="flex items-end pb-2">
+                <label class="flex items-center gap-2 text-xs text-slate-300">
+                  <input id="uiSiteNextDay" type="checkbox" class="rounded bg-slate-900 border-slate-700" />
+                  <span>Next Day</span>
+                </label>
+              </div>
+            </div>
           </div>
-          <button type="button" onclick="addLocation()"
-            class="w-full bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 font-black py-2.5 rounded-xl text-xs uppercase tracking-wider transition active:scale-[0.99]">
+
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">OT Grace (m)</label>
+              <input id="uiSiteGrace" type="number" min="0" max="120" value="30" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Half-Day (m)</label>
+              <input id="uiSiteHalfDay" type="number" min="30" max="720" value="240" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+            </div>
+          </div>
+          <button type="button" onclick="addLocation()" class="w-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold py-2.5 rounded-xl text-xs">
             Save Site
           </button>
         </div>
-        <div id="uiSitesList" class="space-y-2.5"></div>
+
+        <div id="uiSitesList" class="space-y-2"></div>
       </div>
 
-      <!-- Admin Crew Panel -->
-      <div id="uiAdminStaffPanel" class="ui-admin-panel hidden glass-panel rounded-3xl p-4 sm:p-5 space-y-3.5">
-        <div class="glass-sub rounded-2xl p-3.5 space-y-2.5">
-          <p class="text-[11px] font-black uppercase tracking-wider text-cyan-300">+ Add Crew Member</p>
-          <input id="uiNewEmpName" type="text" placeholder="Full Name"
-            class="w-full bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none" />
+      <!-- Admin Tab 3: Crew -->
+      <div id="uiAdminStaffPanel" class="ui-admin-panel hidden space-y-3.5">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+          <h3 class="text-sm font-bold text-white">Add Crew / Staff</h3>
+          <input id="uiNewEmpName" type="text" placeholder="Full Name" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white" />
           <div class="grid grid-cols-2 gap-2">
-            <input id="uiNewEmpCode" type="text" placeholder="Emp Code (e.g. KS010)"
-              class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs font-mono text-white uppercase outline-none" />
-            <input id="uiNewEmpPin" type="text" inputmode="numeric" placeholder="PIN (4–6 digits)"
-              class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs font-mono text-white outline-none" />
+            <input id="uiNewEmpCode" type="text" placeholder="Code (e.g. EMP02 / SUP01)" class="bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs uppercase text-white" />
+            <input id="uiNewEmpPin" type="text" inputmode="numeric" maxlength="6" placeholder="PIN (4–6 digits)" class="bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white" />
           </div>
           <div class="grid grid-cols-2 gap-2">
-            <select id="uiNewEmpRole" class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none">
+            <select id="uiNewEmpRole" class="bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white">
+              <option value="employee" selected>Employee</option>
+              <option value="supervisor">Supervisor</option>
+              <option value="service_engineer">Service Engineer</option>
               <option value="technician">Technician</option>
               <option value="helper">Helper</option>
-              <option value="service_engineer">Service Engineer</option>
-              <option value="supervisor">Supervisor</option>
               <option value="trainee">Trainee</option>
-              <option value="employee">Employee</option>
             </select>
-            <select id="uiNewEmpSite" class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none"></select>
+            <select id="uiNewEmpSite" class="bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white"></select>
           </div>
-          <button type="button" onclick="addEmployee()"
-            class="w-full bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 font-black py-2.5 rounded-xl text-xs uppercase tracking-wider transition active:scale-[0.99]">
+          <button type="button" onclick="addEmployee()" class="w-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold py-2.5 rounded-xl text-xs">
             Add Crew Member
           </button>
         </div>
 
-        <select id="uiStaffRoleFilter" onchange="renderStaffList()"
-          class="w-full glass-sub focus:border-cyan-400 rounded-xl px-3.5 py-2.5 text-xs text-white outline-none">
-          <option value="ALL">All Roles</option>
-          <option value="supervisor">Supervisor</option>
-          <option value="service_engineer">Service Engineer</option>
-          <option value="technician">Technician</option>
-          <option value="helper">Helper</option>
-          <option value="trainee">Trainee</option>
-          <option value="employee">Employee</option>
-        </select>
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Crew Directory</h3>
+          <select id="uiStaffRoleFilter" onchange="renderStaffList()" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-white">
+            <option value="ALL">All Roles</option>
+            <option value="supervisor">Supervisor</option>
+            <option value="service_engineer">Service Engineer</option>
+            <option value="technician">Technician</option>
+            <option value="helper">Helper</option>
+            <option value="trainee">Trainee</option>
+            <option value="employee">Employee</option>
+          </select>
+        </div>
 
-        <div id="uiStaffList" class="space-y-2.5"></div>
+        <div id="uiStaffList" class="space-y-2"></div>
       </div>
 
-      <!-- Admin Holidays Panel -->
-      <div id="uiAdminHolidaysPanel" class="ui-admin-panel hidden glass-panel rounded-3xl p-4 sm:p-5 space-y-3.5">
-        <div class="glass-sub rounded-2xl p-3.5 space-y-2.5">
-          <p class="text-[11px] font-black uppercase tracking-wider text-cyan-300">+ Add Holiday</p>
-          <input id="uiHolTitle" type="text" placeholder="Holiday Title"
-            class="w-full bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none" />
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <input id="uiHolDate" type="date" class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none" />
-            <select id="uiHolSite" class="bg-slate-900 border border-slate-700/80 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none">
+      <!-- Admin Tab 4: Holidays -->
+      <div id="uiAdminHolidaysPanel" class="ui-admin-panel hidden space-y-3.5">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+          <h3 class="text-sm font-bold text-white">Add Holiday</h3>
+          <input id="uiHolTitle" type="text" placeholder="Holiday Name" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white" />
+          <div class="grid grid-cols-2 gap-2">
+            <input id="uiHolDate" type="date" class="bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white" />
+            <select id="uiHolSite" class="bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white">
               <option value="">All Sites</option>
             </select>
           </div>
-          <button type="button" onclick="addHoliday()"
-            class="w-full bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 font-black py-2.5 rounded-xl text-xs uppercase tracking-wider transition active:scale-[0.99]">
+          <button type="button" onclick="addHoliday()" class="w-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold py-2.5 rounded-xl text-xs">
             Save Holiday
           </button>
         </div>
-        <div id="uiHolidaysList" class="space-y-2.5"></div>
+
+        <div id="uiHolidaysList" class="space-y-2"></div>
       </div>
     </section>
 
-  </main>
+  </div>
 
-  <!-- Employee Bottom Nav -->
-  <nav id="uiEmpBottomNav" class="hidden fixed bottom-0 inset-x-0 z-30 bg-slate-950/90 backdrop-blur-xl border-t border-slate-800/80">
-    <div class="max-w-4xl mx-auto grid grid-cols-3 text-xs font-extrabold">
-      <button id="uiEmpNavClock" type="button" onclick="closeEmpPanels()" class="py-3.5 text-cyan-400 border-b-2 border-cyan-400 transition">Clock</button>
-      <button id="uiEmpNavMenu" type="button" onclick="openHistoryDrawer(true)" class="py-3.5 text-slate-400 hover:text-white transition">History</button>
-      <button id="uiEmpNavProfile" type="button" onclick="toggleEmpPanel('uiEmpProfilePanel')" class="py-3.5 text-slate-400 hover:text-white transition">Profile</button>
-    </div>
-  </nav>
-
-  <!-- Supervisor Bottom Nav -->
-  <nav id="uiSupBottomNav" class="hidden fixed bottom-0 inset-x-0 z-30 bg-slate-950/90 backdrop-blur-xl border-t border-slate-800/80">
-    <div class="max-w-4xl mx-auto grid grid-cols-3 text-xs font-extrabold">
-      <button id="uiSupNavLanding" type="button" onclick="setSupervisorSection('uiSupLandingSec')" class="py-3.5 text-cyan-400 border-b-2 border-cyan-400 transition">Clock</button>
-      <button id="uiSupNavMenu" type="button" onclick="setSupervisorSection('uiSupMenuSec')" class="py-3.5 text-slate-400 hover:text-white transition">Crew &amp; Sheet</button>
-      <button id="uiSupNavProfile" type="button" onclick="setSupervisorSection('uiSupProfileSec')" class="py-3.5 text-slate-400 hover:text-white transition">Profile</button>
-    </div>
-  </nav>
-
-  <!-- Edit Site Modal -->
-  <div id="uiEditSiteModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4">
-    <div class="glass-panel border-slate-700/80 rounded-3xl w-full max-w-md p-5 space-y-3 max-h-[90vh] overflow-y-auto">
-      <div class="flex items-center justify-between border-b border-slate-800 pb-2.5">
-        <h3 class="text-xs font-black uppercase tracking-wider text-cyan-300">Edit Geofenced Site</h3>
-        <button type="button" onclick="closeEditSiteModal()" class="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white px-2.5 py-1 rounded-lg text-xs font-bold">Close</button>
-      </div>
-      <input id="uiEditSiteId" type="hidden" />
-      <input id="uiEditSiteName" type="text" placeholder="Site Name"
-        class="w-full glass-sub focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none" />
-      <div class="grid grid-cols-3 gap-2">
-        <input id="uiEditSiteLat" type="number" step="any" placeholder="Lat"
-          class="glass-sub focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
-        <input id="uiEditSiteLng" type="number" step="any" placeholder="Lng"
-          class="glass-sub focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
-        <input id="uiEditSiteRadius" type="number" placeholder="Radius m"
-          class="glass-sub focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
-      </div>
-      <div class="flex items-center justify-between gap-2">
-        <button type="button" onclick="fillEditSiteCoordsFromGPS()"
-          class="bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 px-3 py-1.5 rounded-xl text-xs font-bold transition">
-          Use Current GPS
+  <!-- SELFIE PREVIEW MODAL -->
+  <div id="uiSelfieModal" class="hidden fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4">
+    <div class="w-full max-w-sm bg-slate-900 border border-slate-700 rounded-2xl p-4 space-y-3">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 id="uiSelfieModalTitle" class="text-sm font-bold text-white">Selfie</h3>
+          <p id="uiSelfieModalSub" class="text-[11px] text-slate-400"></p>
+        </div>
+        <button type="button" onclick="closeSelfieModal()" class="text-xs font-semibold bg-slate-800 text-slate-200 px-2.5 py-1 rounded-lg">
+          Close ✕
         </button>
-        <span id="uiEditSiteGpsMsg" class="text-[11px] font-mono text-emerald-400"></span>
       </div>
-      <div class="grid grid-cols-3 gap-2">
-        <input id="uiEditSiteStart" type="text" placeholder="Start HH:MM"
-          class="glass-sub focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
-        <input id="uiEditSiteEnd" type="text" placeholder="End HH:MM"
-          class="glass-sub focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
-        <input id="uiEditSiteAutoOut" type="text" placeholder="AutoOut HH:MM"
-          class="glass-sub focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
+      <div class="w-full aspect-square bg-slate-950 rounded-xl overflow-hidden border border-slate-800">
+        <img id="uiSelfieModalImg" src="" alt="Selfie preview" class="w-full h-full object-contain" />
       </div>
-      <div class="grid grid-cols-3 gap-2">
-        <input id="uiEditSiteFlex" type="number" placeholder="Window ±m"
-          class="glass-sub focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
-        <input id="uiEditSiteGrace" type="number" placeholder="OT Grace m"
-          class="glass-sub focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
-        <input id="uiEditSiteHalfDay" type="number" placeholder="HalfDay m"
-          class="glass-sub focus:border-cyan-400 rounded-xl px-2.5 py-2 text-xs font-mono text-white outline-none" />
-      </div>
-      <div class="flex flex-wrap gap-4 pt-1 text-[11px] text-slate-300">
-        <label class="flex items-center gap-1.5 cursor-pointer"><input id="uiEditSiteEnforceWindow" type="checkbox" class="accent-cyan-400" /> Entry Window</label>
-        <label class="flex items-center gap-1.5 cursor-pointer"><input id="uiEditSiteAutoOutEnabled" type="checkbox" class="accent-cyan-400" /> Auto Clock-Out</label>
-        <label class="flex items-center gap-1.5 cursor-pointer"><input id="uiEditSiteNextDay" type="checkbox" class="accent-cyan-400" /> Next-Day Out</label>
-      </div>
-      <button type="button" onclick="saveEditedLocation()"
-        class="w-full bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 font-black py-2.5 rounded-xl text-xs uppercase tracking-wider transition active:scale-[0.99]">
-        Save Site Changes
-      </button>
     </div>
   </div>
 
-  <!-- Selfie Preview Modal -->
-  <div id="uiSelfieModal" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4" onclick="closeSelfieModal()">
-    <div class="glass-panel border-slate-700/80 rounded-3xl max-w-sm w-full p-4 space-y-3" onclick="event.stopPropagation()">
-      <div class="flex items-center justify-between">
-        <div>
-          <p id="uiSelfieModalTitle" class="text-xs font-black text-white"></p>
-          <p id="uiSelfieModalSub" class="text-[11px] font-mono text-slate-400 mt-0.5"></p>
-        </div>
-        <button type="button" onclick="closeSelfieModal()" class="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white px-2.5 py-1 rounded-lg text-xs font-bold">Close</button>
+  <!-- EDIT SITE MODAL -->
+  <div id="uiEditSiteModal" class="hidden fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl p-4 space-y-3 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+        <h3 class="text-sm font-bold text-white">Edit Site</h3>
+        <button type="button" onclick="closeEditSiteModal()" class="text-xs font-semibold bg-slate-800 text-slate-200 px-2.5 py-1 rounded-lg">
+          Close ✕
+        </button>
       </div>
-      <img id="uiSelfieModalImg" alt="Selfie preview" class="w-full aspect-square object-cover rounded-2xl bg-slate-950 border border-slate-800" />
+
+      <input id="uiEditSiteId" type="hidden" />
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1">Site Name</label>
+        <input id="uiEditSiteName" type="text" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+      </div>
+
+      <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-bold text-cyan-400">GPS Coordinates</span>
+          <button type="button" onclick="fillEditSiteCoordsFromGPS()" class="text-[11px] font-bold text-cyan-300 bg-cyan-500/15 px-2.5 py-1 rounded-lg">
+            Use GPS
+          </button>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <input id="uiEditSiteLat" type="number" step="any" placeholder="Latitude" class="bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white" />
+          <input id="uiEditSiteLng" type="number" step="any" placeholder="Longitude" class="bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white" />
+        </div>
+        <p id="uiEditSiteGpsMsg" class="text-[10px] text-slate-400"></p>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Radius (m)</label>
+          <input id="uiEditSiteRadius" type="number" min="10" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Early/Late (m)</label>
+          <input id="uiEditSiteFlex" type="number" min="1" max="60" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+      </div>
+
+      <label class="flex items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-cyan-300">
+        <span>Enforce Early/Late Entry Window</span>
+        <input id="uiEditSiteEnforceWindow" type="checkbox" class="rounded bg-slate-900 border-slate-700" />
+      </label>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Shift Start</label>
+          <input id="uiEditSiteStart" type="time" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Shift End</label>
+          <input id="uiEditSiteEnd" type="time" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+      </div>
+
+      <label class="flex items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-amber-300">
+        <span>Enable Auto Clock-Out</span>
+        <input id="uiEditSiteAutoOutEnabled" type="checkbox" class="rounded bg-slate-900 border-slate-700" />
+      </label>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Auto Out</label>
+          <input id="uiEditSiteAutoOut" type="time" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+        <div class="flex items-end pb-2">
+          <label class="flex items-center gap-2 text-xs text-slate-300">
+            <input id="uiEditSiteNextDay" type="checkbox" class="rounded bg-slate-900 border-slate-700" />
+            <span>Next Day</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">OT Grace (m)</label>
+          <input id="uiEditSiteGrace" type="number" min="0" max="120" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Half-Day (m)</label>
+          <input id="uiEditSiteHalfDay" type="number" min="30" max="720" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+      </div>
+
+      <button type="button" onclick="saveEditedLocation()" class="w-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold py-2.5 rounded-xl text-xs">
+        Save Changes
+      </button>
     </div>
   </div>
 
