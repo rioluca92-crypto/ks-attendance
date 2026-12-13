@@ -76,6 +76,15 @@
       </div>
     </header>
 
+    <!-- GLOBAL DIAGNOSTIC / ERROR BANNER -->
+    <div id="uiGlobalErrorBanner" class="hidden mb-3 bg-rose-950/90 border border-rose-500/50 text-rose-200 rounded-xl px-3.5 py-2.5 text-xs flex items-start justify-between gap-2 shadow-lg">
+      <div class="min-w-0 break-words">
+        <p id="uiGlobalErrorTitle" class="font-extrabold text-rose-300 uppercase tracking-wider text-[10px]">Runtime / Network Error</p>
+        <p id="uiGlobalErrorText" class="mt-0.5 text-[11px] leading-snug"></p>
+      </div>
+      <button type="button" onclick="clearGlobalError()" class="shrink-0 text-rose-300 hover:text-white font-bold px-1.5 py-0.5">✕</button>
+    </div>
+
     <!-- LOGIN SCREEN -->
     <section id="uiLoginScreen" class="my-auto bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
       <div class="flex flex-col items-center text-center pb-5 mb-5 border-b border-slate-800">
@@ -107,7 +116,7 @@
           Sign In
         </button>
 
-        <p id="uiLoginError" class="text-xs text-rose-400 text-center min-h-[1rem]"></p>
+        <p id="uiLoginError" class="text-xs text-rose-400 text-center min-h-[1rem] break-words"></p>
       </div>
 
       <div class="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
@@ -146,8 +155,8 @@
 
       <!-- Toast Message -->
       <div id="uiEmpToast" class="hidden absolute bottom-32 left-3 right-3 z-20 bg-slate-900 border border-slate-700 text-white px-3.5 py-2.5 rounded-xl text-xs shadow-xl flex items-center justify-between gap-2">
-        <p id="uiEmpToastText"></p>
-        <button type="button" onclick="document.getElementById('uiEmpToast').classList.add('hidden')" class="text-slate-400 hover:text-white font-bold">✕</button>
+        <p id="uiEmpToastText" class="break-words"></p>
+        <button type="button" onclick="document.getElementById('uiEmpToast').classList.add('hidden')" class="text-slate-400 hover:text-white font-bold shrink-0">✕</button>
       </div>
 
       <!-- Bottom Clock In / Out Bar -->
@@ -256,7 +265,7 @@
       </div>
 
       <!-- Employee Bottom Nav -->
-      <nav class="absolute bottom-0 inset-x-0 z-30 bg-slate-950/95 backdrop-blur border-t border-slate-800 grid grid-cols-3 text-xs font-bold">
+      <nav id="uiEmpBottomNav" class="absolute bottom-0 inset-x-0 z-30 bg-slate-950/95 backdrop-blur border-t border-slate-800 grid grid-cols-3 text-xs font-bold">
         <button id="uiEmpNavClock" type="button" onclick="closeEmpPanels()" class="py-3 text-cyan-400 border-b-2 border-cyan-400">
           Clock
         </button>
@@ -526,7 +535,7 @@
       </div>
 
       <!-- Supervisor Bottom Nav -->
-      <nav class="fixed bottom-0 inset-x-0 z-30 bg-slate-950/95 backdrop-blur border-t border-slate-800 max-w-md mx-auto grid grid-cols-3 text-xs font-bold">
+      <nav id="uiSupBottomNav" class="fixed bottom-0 inset-x-0 z-30 bg-slate-950/95 backdrop-blur border-t border-slate-800 max-w-md mx-auto grid grid-cols-3 text-xs font-bold">
         <button id="uiSupNavLanding" type="button" onclick="setSupervisorSection('uiSupLandingSec')" class="py-3 text-cyan-400 border-b-2 border-cyan-400">
           My Entry
         </button>
@@ -745,7 +754,9 @@
               <option value="helper">Helper</option>
               <option value="trainee">Trainee</option>
             </select>
-            <select id="uiNewEmpSite" class="bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white"></select>
+            <select id="uiNewEmpSite" class="bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white">
+              <option value="">Unassigned</option>
+            </select>
           </div>
           <button type="button" onclick="addEmployee()" class="w-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold py-2.5 rounded-xl text-xs">
             Add Crew Member
@@ -805,6 +816,56 @@
       <div class="w-full aspect-square bg-slate-950 rounded-xl overflow-hidden border border-slate-800">
         <img id="uiSelfieModalImg" src="" alt="Selfie preview" class="w-full h-full object-contain" />
       </div>
+    </div>
+  </div>
+
+  <!-- EDIT CREW MODAL -->
+  <div id="uiEditEmpModal" class="hidden fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl p-4 space-y-3">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+        <div>
+          <h3 class="text-sm font-bold text-white">Edit Crew Member</h3>
+          <p id="uiEditEmpCodeLabel" class="text-[11px] text-cyan-400"></p>
+        </div>
+        <button type="button" onclick="closeEditEmpModal()" class="text-xs font-semibold bg-slate-800 text-slate-200 px-2.5 py-1 rounded-lg">
+          Close ✕
+        </button>
+      </div>
+
+      <input id="uiEditEmpId" type="hidden" />
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1">Full Name</label>
+        <input id="uiEditEmpName" type="text" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">PIN (4–6 digits)</label>
+          <input id="uiEditEmpPin" type="text" inputmode="numeric" maxlength="6" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Role</label>
+          <select id="uiEditEmpRole" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white">
+            <option value="employee">Employee</option>
+            <option value="supervisor">Supervisor</option>
+            <option value="service_engineer">Service Engineer</option>
+            <option value="technician">Technician</option>
+            <option value="helper">Helper</option>
+            <option value="trainee">Trainee</option>
+          </select>
+        </div>
+      </div>
+
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1">Assigned Site</label>
+        <select id="uiEditEmpSite" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white">
+          <option value="">Unassigned</option>
+        </select>
+      </div>
+
+      <button type="button" onclick="saveEditedEmployee()" class="w-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold py-2.5 rounded-xl text-xs">
+        Save Crew Changes
+      </button>
     </div>
   </div>
 
