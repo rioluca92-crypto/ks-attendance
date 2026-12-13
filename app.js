@@ -589,6 +589,21 @@ function logout() {
   location.reload();
 }
 
+async function refreshCurrentUserProfile() {
+  if (!navigator.onLine || !currentUser?.id) return;
+  const { data: freshEmp } = await db
+    .from('employees')
+    .select('*, locations(*)')
+    .eq('id', currentUser.id)
+    .maybeSingle();
+
+  if (freshEmp) {
+    currentUser = freshEmp;
+    currentLocation = freshEmp.locations || null;
+    localStorage.setItem('ks_user', JSON.stringify(freshEmp));
+  }
+}
+
 async function changeOwnPin() {
   const isSup = isSupervisorRole(currentUser?.role);
   const msgEl = document.getElementById(isSup ? 'uiSupPinMsg' : 'uiEmpPinMsg');
@@ -657,6 +672,7 @@ async function initApp() {
   updateOfflineQueueBadge();
 
   if (navigator.onLine) {
+    await refreshCurrentUserProfile();
     await runAutoClockOutCheck();
     await syncOfflineQueue();
   }
@@ -780,6 +796,44 @@ function initEmployeeMap() {
   forceMapResize(empMap);
 }
 
+function setLocationCardsError(badgeText, detailText) {
+  const empBadgeEl = document.getElementById('uiEmpZoneBadge');
+  const empSiteEl = document.getElementById('uiEmpSiteTitle');
+  const empDetailEl = document.getElementById('uiEmpZoneDetail');
+  const inBtn = document.getElementById('uiEmpClockInBtn');
+  const outBtn = document.getElementById('uiEmpClockOutBtn');
+
+  if (empBadgeEl) {
+    empBadgeEl.className = 'text-[10px] font-extrabold uppercase tracking-wider text-rose-400';
+    empBadgeEl.innerText = badgeText;
+  }
+  if (empSiteEl) {
+    empSiteEl.innerText = currentLocation?.name || 'Unassigned Site';
+  }
+  if (empDetailEl) {
+    empDetailEl.className = 'text-[11px] text-rose-300 truncate';
+    empDetailEl.innerText = detailText;
+  }
+  if (inBtn) inBtn.disabled = true;
+  if (outBtn && !outBtn.dataset.completedDay) outBtn.disabled = true;
+
+  const supBadgeEl = document.getElementById('uiSupZoneBadge');
+  const supDetailEl = document.getElementById('uiSupGeoDetail');
+  const supInBtn = document.getElementById('uiSupClockInBtn');
+  const supOutBtn = document.getElementById('uiSupClockOutBtn');
+
+  if (supBadgeEl) {
+    supBadgeEl.className = 'text-[10px] font-extrabold uppercase tracking-wider text-rose-400';
+    supBadgeEl.innerText = badgeText;
+  }
+  if (supDetailEl) {
+    supDetailEl.className = 'text-[11px] mt-0.5 text-rose-300';
+    supDetailEl.innerText = detailText;
+  }
+  if (supInBtn) supInBtn.disabled = true;
+  if (supOutBtn) supOutBtn.disabled = true;
+}
+
 function updateEmployeeGeofenceCard(latitude, longitude, accuracy) {
   const badgeEl = document.getElementById('uiEmpZoneBadge');
   const siteEl = document.getElementById('uiEmpSiteTitle');
@@ -808,13 +862,16 @@ function updateEmployeeGeofenceCard(latitude, longitude, accuracy) {
     empMap.invalidateSize();
   }
 
-  if (!currentLocation) {
-    if (siteEl) siteEl.innerText = 'Unassigned Site';
+  if (!currentLocation || currentLocation.latitude == null || currentLocation.longitude == null) {
+    if (siteEl) siteEl.innerText = currentLocation?.name || 'Unassigned Site';
     if (badgeEl) {
       badgeEl.className = 'text-[10px] font-extrabold uppercase tracking-wider text-amber-400';
       badgeEl.innerText = 'NO SITE';
     }
-    if (detailEl) detailEl.innerText = `Accuracy ±${Math.round(accuracy)}m`;
+    if (detailEl) {
+      detailEl.className = 'text-[11px] text-amber-300 truncate';
+      detailEl.innerText = `GPS ±${Math.round(accuracy)}m • Ask admin to assign site`;
+    }
     if (inBtn) inBtn.disabled = true;
     if (outBtn && !outBtn.dataset.completedDay) outBtn.disabled = true;
     return;
@@ -924,71 +981,125 @@ function updateSupervisorGeofenceCard(latitude, longitude, accuracy) {
   }
 }
 
-function refreshGPS() {
+function handleGpsSuccess(pos) {
   const statusEl = document.getElementById('uiGpsReadout');
-  const inBtn = document.getElementById('uiEmpClockInBtn');
-  const outBtn = document.getElementById('uiEmpClockOutBtn');
   const supInBtn = document.getElementById('uiSupClockInBtn');
   const supOutBtn = document.getElementById('uiSupClockOutBtn');
 
-  if (statusEl) statusEl.innerText = 'Checking GPS...';
+  const { latitude, longitude, accuracy } = pos.coords;
+  const ageMs = Date.now() - pos.timestamp;
+
+  if (ageMs > 20000 || accuracy > 180 || accuracy === 0) {
+    liveCoords = null;
+    if (statusEl) {
+      statusEl.className = 'text-[10px] text-amber-400 truncate';
+      statusEl.innerText = `Weak GPS (±${Math.round(accuracy)}m)`;
+    }
+    setLocationCardsError('WEAK GPS', `Signal accuracy ±${Math.round(accuracy)}m (need ≤180m). Move near open sky & tap GPS.`);
+    return;
+  }
+
+  if (gpsReadings.length > 0) {
+    const prev = gpsReadings[gpsReadings.length - 1];
+    const jump = haversineMeters(prev.lat, prev.lng, latitude, longitude);
+    const dt = (Date.now() - prev.time) / 1000;
+    if (dt > 0 && jump / dt > 80) {
+      liveCoords = null;
+      if (statusEl) {
+        statusEl.className = 'text-[10px] text-rose-400 truncate';
+        statusEl.innerText = 'GPS jump blocked';
+      }
+      setLocationCardsError('GPS JUMP', 'Unrealistic location jump detected. Tap GPS to retry.');
+      return;
+    }
+  }
+
+  gpsReadings.push({ lat: latitude, lng: longitude, time: Date.now() });
+  liveCoords = { latitude, longitude, accuracy };
+
+  const inside =
+    currentLocation && currentLocation.latitude != null && currentLocation.longitude != null
+      ? haversineMeters(latitude, longitude, currentLocation.latitude, currentLocation.longitude) <= Number(currentLocation.radius_meters || 150)
+      : false;
+
+  if (supInBtn) supInBtn.disabled = !inside;
+  if (supOutBtn) supOutBtn.disabled = !inside;
+
+  if (statusEl) {
+    statusEl.className = 'text-[10px] text-emerald-400 truncate';
+    statusEl.innerText = `GPS ±${Math.round(accuracy)}m`;
+  }
+  updateEmployeeGeofenceCard(latitude, longitude, accuracy);
+  updateSupervisorGeofenceCard(latitude, longitude, accuracy);
+}
+
+function handleGpsError(err) {
+  const statusEl = document.getElementById('uiGpsReadout');
+  liveCoords = null;
+
+  let shortMsg = 'Enable High GPS';
+  let badge = 'GPS ERROR';
+  let detail = 'Turn on Phone Location & allow browser access, then tap GPS.';
+
+  if (err?.code === 1) {
+    shortMsg = 'Location Denied';
+    badge = 'GPS BLOCKED';
+    detail = 'Allow Location permission in browser/app settings, then tap GPS.';
+  } else if (err?.code === 2) {
+    shortMsg = 'GPS Unavailable';
+    badge = 'NO SIGNAL';
+    detail = 'Phone GPS unavailable. Turn on Device Location & move outdoors.';
+  } else if (err?.code === 3) {
+    shortMsg = 'GPS Timed Out';
+    badge = 'GPS TIMEOUT';
+    detail = 'Location fix timed out. Step near window/open sky & tap GPS.';
+  }
+
+  if (statusEl) {
+    statusEl.className = 'text-[10px] text-rose-400 truncate';
+    statusEl.innerText = shortMsg;
+  }
+  setLocationCardsError(badge, detail);
+}
+
+function refreshGPS() {
+  const statusEl = document.getElementById('uiGpsReadout');
+  const empBadgeEl = document.getElementById('uiEmpZoneBadge');
+  const empSiteEl = document.getElementById('uiEmpSiteTitle');
+  const empDetailEl = document.getElementById('uiEmpZoneDetail');
+
+  if (empSiteEl) empSiteEl.innerText = currentLocation?.name || 'Unassigned Site';
+  if (empBadgeEl) {
+    empBadgeEl.className = 'text-[10px] font-extrabold uppercase tracking-wider text-amber-400';
+    empBadgeEl.innerText = 'CHECKING ZONE...';
+  }
+  if (empDetailEl) {
+    empDetailEl.className = 'text-[11px] text-slate-400 truncate';
+    empDetailEl.innerText = 'Verifying location...';
+  }
+
+  if (statusEl) {
+    statusEl.className = 'text-[10px] text-slate-400 truncate';
+    statusEl.innerText = 'Checking GPS...';
+  }
+
   if (!navigator.geolocation) {
     liveCoords = null;
     if (statusEl) statusEl.innerText = 'GPS unavailable';
+    setLocationCardsError('NO GPS', 'This browser does not support geolocation.');
     return;
   }
 
   navigator.geolocation.getCurrentPosition(
-    pos => {
-      const { latitude, longitude, accuracy } = pos.coords;
-      const ageMs = Date.now() - pos.timestamp;
-      if (ageMs > 15000 || accuracy > 120 || accuracy === 0) {
-        liveCoords = null;
-        if (statusEl) statusEl.innerText = `Weak GPS (±${Math.round(accuracy)}m)`;
-        if (inBtn) inBtn.disabled = true;
-        if (outBtn && !outBtn.dataset.completedDay) outBtn.disabled = true;
-        if (supInBtn) supInBtn.disabled = true;
-        if (supOutBtn) supOutBtn.disabled = true;
-        return;
-      }
-
-      if (gpsReadings.length > 0) {
-        const prev = gpsReadings[gpsReadings.length - 1];
-        const jump = haversineMeters(prev.lat, prev.lng, latitude, longitude);
-        const dt = (Date.now() - prev.time) / 1000;
-        if (dt > 0 && jump / dt > 80) {
-          liveCoords = null;
-          if (statusEl) statusEl.innerText = 'GPS jump blocked';
-          return;
-        }
-      }
-
-      gpsReadings.push({ lat: latitude, lng: longitude, time: Date.now() });
-      liveCoords = { latitude, longitude, accuracy };
-
-      const inside =
-        currentLocation && currentLocation.latitude != null && currentLocation.longitude != null
-          ? haversineMeters(latitude, longitude, currentLocation.latitude, currentLocation.longitude) <= Number(currentLocation.radius_meters || 150)
-          : false;
-
-      if (supInBtn) supInBtn.disabled = !inside;
-      if (supOutBtn) supOutBtn.disabled = !inside;
-
-      if (statusEl) {
-        statusEl.className = 'text-[10px] text-emerald-400 truncate';
-        statusEl.innerText = `GPS ±${Math.round(accuracy)}m`;
-      }
-      updateEmployeeGeofenceCard(latitude, longitude, accuracy);
-      updateSupervisorGeofenceCard(latitude, longitude, accuracy);
-    },
+    pos => handleGpsSuccess(pos),
     () => {
-      liveCoords = null;
-      if (statusEl) {
-        statusEl.className = 'text-[10px] text-rose-400 truncate';
-        statusEl.innerText = 'Enable High GPS';
-      }
+      navigator.geolocation.getCurrentPosition(
+        pos => handleGpsSuccess(pos),
+        err => handleGpsError(err),
+        { enableHighAccuracy: false, timeout: 10000, maximumAge: 10000 }
+      );
     },
-    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    { enableHighAccuracy: true, timeout: 12000, maximumAge: 5000 }
   );
 }
 
@@ -1143,6 +1254,8 @@ function captureSelfie() {
 
 // === EMPLOYEE DASHBOARD & PUNCH ===
 async function loadEmployeeDashboard() {
+  await refreshCurrentUserProfile();
+
   const today = getISTDateString();
   const siteId = currentUser.assigned_location_id || null;
 
@@ -1155,6 +1268,8 @@ async function loadEmployeeDashboard() {
     const autoOutText = isAutoClockOutEnabled(currentLocation) ? `Auto-Out ${formatShiftTime12(autoOut)}` : 'Auto-Out Off';
     document.getElementById('uiEmpSiteMeta').innerText =
       `${currentLocation.name} • ${formatShiftTime12(currentLocation.shift_start)}–${formatShiftTime12(currentLocation.shift_end)} • ${autoOutText}`;
+  } else {
+    document.getElementById('uiEmpSiteMeta').innerText = 'Site: Unassigned';
   }
 
   initEmployeeMap();
@@ -1195,7 +1310,7 @@ async function loadEmployeeDashboard() {
   delete outBtn.dataset.completedDay;
 
   const inside =
-    liveCoords && currentLocation
+    liveCoords && currentLocation && currentLocation.latitude != null && currentLocation.longitude != null
       ? haversineMeters(liveCoords.latitude, liveCoords.longitude, currentLocation.latitude, currentLocation.longitude) <= Number(currentLocation.radius_meters || 150)
       : false;
 
@@ -1466,6 +1581,8 @@ function switchSupMenuTab(panelId) {
 }
 
 async function loadSupervisorDashboard() {
+  await refreshCurrentUserProfile();
+
   const ownSiteId = currentUser.assigned_location_id || null;
   const siteName = currentLocation?.name || (ownSiteId ? 'Assigned Site' : 'Unassigned');
   const today = getISTDateString();
@@ -2662,7 +2779,7 @@ async function loadAdminDashboard() {
     .join('');
 
   adminTodayLogsCache = todayLogs || [];
-  adminDateLogsCache = selectedLogDate === today ? adminTodayLogsCache : selectedDateLogs?.data || [];
+  adminDateLogsCache = selectedLogDate === today ? adminTodayLogsCache : selectedDateLogs || [];
   applyAdminLogFilters();
   renderStaffList();
 
