@@ -18,8 +18,54 @@ const STAFF_ROLE_LABELS = {
   employee: 'Employee'
 };
 
+// === GLOBAL ERROR & NETWORK STATUS REPORTING ===
+function formatSupabaseOrNetworkError(err, fallback = 'Request failed') {
+  if (!err) return fallback;
+  if (typeof err === 'string') return err;
+  const parts = [];
+  if (err.status) parts.push(`HTTP ${err.status}`);
+  if (err.code) parts.push(`Code: ${err.code}`);
+  if (err.message) parts.push(err.message);
+  if (err.details) parts.push(err.details);
+  if (err.hint) parts.push(`Hint: ${err.hint}`);
+  return parts.length ? parts.join(' | ') : fallback;
+}
+
+function reportGlobalError(title, detail) {
+  const cleanTitle = title || 'Runtime / Network Error';
+  const cleanDetail = detail || 'Unknown error';
+  console.error(`[${cleanTitle}]`, cleanDetail);
+
+  const banner = document.getElementById('uiGlobalErrorBanner');
+  const titleEl = document.getElementById('uiGlobalErrorTitle');
+  const textEl = document.getElementById('uiGlobalErrorText');
+  if (banner && titleEl && textEl) {
+    titleEl.innerText = cleanTitle;
+    textEl.innerText = cleanDetail;
+    banner.classList.remove('hidden');
+  }
+}
+
+function clearGlobalError() {
+  document.getElementById('uiGlobalErrorBanner')?.classList.add('hidden');
+}
+
+window.addEventListener('error', event => {
+  const detail = event?.error?.message || event?.message || 'Script error';
+  const loc = event?.filename ? ` (${event.filename.split('/').pop()}:${event.lineno}:${event.colno})` : '';
+  reportGlobalError('JavaScript Error', `${detail}${loc}`);
+});
+
+window.addEventListener('unhandledrejection', event => {
+  const reason = event?.reason;
+  const detail = formatSupabaseOrNetworkError(reason, String(reason || 'Unhandled promise rejection'));
+  reportGlobalError('Async / Network Error', detail);
+});
+
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  navigator.serviceWorker.register('./sw.js').catch(err => {
+    console.warn('SW registration failed:', err);
+  });
 }
 
 let currentUser = null;
@@ -506,7 +552,10 @@ async function syncOfflineQueue() {
   }
 }
 
-window.addEventListener('online', () => syncOfflineQueue());
+window.addEventListener('online', () => {
+  clearGlobalError();
+  syncOfflineQueue();
+});
 
 async function runAutoClockOutCheck() {
   try {
@@ -563,45 +612,49 @@ async function login() {
   const pin = document.getElementById('uiLoginPin').value.trim();
   const errEl = document.getElementById('uiLoginError');
   errEl.innerText = '';
+  clearGlobalError();
 
-  const { data, error } = await db
-    .from('employees')
-    .select('*, locations(*)')
-    .eq('emp_code', code)
-    .eq('pin_code', pin)
-    .eq('is_active', true)
-    .single();
-
-  if (error || !data) {
-    errEl.innerText = 'Invalid ID or PIN.';
+  if (!code || !pin) {
+    errEl.innerText = 'Enter Employee ID and PIN.';
     return;
   }
 
-  currentUser = data;
-  currentLocation = data.locations || null;
-  localStorage.setItem('ks_user', JSON.stringify(data));
-  initApp();
+  try {
+    const { data, error, status } = await db
+      .from('employees')
+      .select('*, locations(*)')
+      .eq('emp_code', code)
+      .eq('pin_code', pin)
+      .eq('is_active', true)
+      .maybeSingle();
+
+    if (error) {
+      const detail = formatSupabaseOrNetworkError({ ...error, status }, 'Sign-in query failed.');
+      errEl.innerText = detail;
+      reportGlobalError('Sign-In Database Error', detail);
+      return;
+    }
+
+    if (!data) {
+      errEl.innerText = 'Invalid ID, PIN, or inactive account.';
+      return;
+    }
+
+    currentUser = data;
+    currentLocation = data.locations || null;
+    localStorage.setItem('ks_user', JSON.stringify(data));
+    initApp();
+  } catch (err) {
+    const detail = formatSupabaseOrNetworkError(err, 'Network unreachable during sign-in.');
+    errEl.innerText = detail;
+    reportGlobalError('Sign-In Network Error', detail);
+  }
 }
 
 function logout() {
   localStorage.removeItem('ks_user');
   if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
   location.reload();
-}
-
-async function refreshCurrentUserProfile() {
-  if (!navigator.onLine || !currentUser?.id) return;
-  const { data: freshEmp } = await db
-    .from('employees')
-    .select('*, locations(*)')
-    .eq('id', currentUser.id)
-    .maybeSingle();
-
-  if (freshEmp) {
-    currentUser = freshEmp;
-    currentLocation = freshEmp.locations || null;
-    localStorage.setItem('ks_user', JSON.stringify(freshEmp));
-  }
 }
 
 async function changeOwnPin() {
@@ -633,10 +686,10 @@ async function changeOwnPin() {
     return;
   }
 
-  const { error } = await db.from('employees').update({ pin_code: nextPin }).eq('id', currentUser.id);
+  const { error, status } = await db.from('employees').update({ pin_code: nextPin }).eq('id', currentUser.id);
   if (error) {
     msgEl.className = 'text-xs text-rose-400';
-    msgEl.innerText = error.message;
+    msgEl.innerText = formatSupabaseOrNetworkError({ ...error, status }, error.message);
     return;
   }
 
@@ -671,12 +724,7 @@ async function initApp() {
   document.getElementById('uiLogoutBtn').classList.remove('hidden');
   updateOfflineQueueBadge();
 
-  if (navigator.onLine) {
-    await refreshCurrentUserProfile();
-    await runAutoClockOutCheck();
-    await syncOfflineQueue();
-  }
-
+  // Render immediately from cached user so UI never hangs on slow mobile data
   if (isAdminRole(currentUser.role)) {
     document.getElementById('uiAdminScreen').classList.remove('hidden');
     loadAdminDashboard();
@@ -690,6 +738,35 @@ async function initApp() {
     document.getElementById('uiEmpBottomNav').classList.remove('hidden');
     closeEmpPanels();
     loadEmployeeDashboard();
+  }
+
+  // Refresh user/site & run background sync without blocking the initial view
+  if (navigator.onLine && currentUser?.id) {
+    try {
+      const { data: freshUser, error, status } = await db
+        .from('employees')
+        .select('*, locations(*)')
+        .eq('id', currentUser.id)
+        .maybeSingle();
+
+      if (error) {
+        reportGlobalError('Profile Sync Error', formatSupabaseOrNetworkError({ ...error, status }));
+      } else if (freshUser) {
+        const siteChanged = String(freshUser.assigned_location_id || '') !== String(currentUser.assigned_location_id || '');
+        currentUser = freshUser;
+        currentLocation = freshUser.locations || null;
+        localStorage.setItem('ks_user', JSON.stringify(freshUser));
+        if (siteChanged) {
+          if (isSupervisorRole(currentUser.role)) loadSupervisorDashboard();
+          else if (!isAdminRole(currentUser.role)) loadEmployeeDashboard();
+        }
+      }
+    } catch (err) {
+      reportGlobalError('Network Sync Error', formatSupabaseOrNetworkError(err, 'Failed to reach server.'));
+    }
+
+    runAutoClockOutCheck().catch(() => {});
+    syncOfflineQueue().catch(() => {});
   }
 }
 
@@ -796,44 +873,6 @@ function initEmployeeMap() {
   forceMapResize(empMap);
 }
 
-function setLocationCardsError(badgeText, detailText) {
-  const empBadgeEl = document.getElementById('uiEmpZoneBadge');
-  const empSiteEl = document.getElementById('uiEmpSiteTitle');
-  const empDetailEl = document.getElementById('uiEmpZoneDetail');
-  const inBtn = document.getElementById('uiEmpClockInBtn');
-  const outBtn = document.getElementById('uiEmpClockOutBtn');
-
-  if (empBadgeEl) {
-    empBadgeEl.className = 'text-[10px] font-extrabold uppercase tracking-wider text-rose-400';
-    empBadgeEl.innerText = badgeText;
-  }
-  if (empSiteEl) {
-    empSiteEl.innerText = currentLocation?.name || 'Unassigned Site';
-  }
-  if (empDetailEl) {
-    empDetailEl.className = 'text-[11px] text-rose-300 truncate';
-    empDetailEl.innerText = detailText;
-  }
-  if (inBtn) inBtn.disabled = true;
-  if (outBtn && !outBtn.dataset.completedDay) outBtn.disabled = true;
-
-  const supBadgeEl = document.getElementById('uiSupZoneBadge');
-  const supDetailEl = document.getElementById('uiSupGeoDetail');
-  const supInBtn = document.getElementById('uiSupClockInBtn');
-  const supOutBtn = document.getElementById('uiSupClockOutBtn');
-
-  if (supBadgeEl) {
-    supBadgeEl.className = 'text-[10px] font-extrabold uppercase tracking-wider text-rose-400';
-    supBadgeEl.innerText = badgeText;
-  }
-  if (supDetailEl) {
-    supDetailEl.className = 'text-[11px] mt-0.5 text-rose-300';
-    supDetailEl.innerText = detailText;
-  }
-  if (supInBtn) supInBtn.disabled = true;
-  if (supOutBtn) supOutBtn.disabled = true;
-}
-
 function updateEmployeeGeofenceCard(latitude, longitude, accuracy) {
   const badgeEl = document.getElementById('uiEmpZoneBadge');
   const siteEl = document.getElementById('uiEmpSiteTitle');
@@ -862,16 +901,13 @@ function updateEmployeeGeofenceCard(latitude, longitude, accuracy) {
     empMap.invalidateSize();
   }
 
-  if (!currentLocation || currentLocation.latitude == null || currentLocation.longitude == null) {
-    if (siteEl) siteEl.innerText = currentLocation?.name || 'Unassigned Site';
+  if (!currentLocation) {
+    if (siteEl) siteEl.innerText = 'Unassigned Site';
     if (badgeEl) {
       badgeEl.className = 'text-[10px] font-extrabold uppercase tracking-wider text-amber-400';
       badgeEl.innerText = 'NO SITE';
     }
-    if (detailEl) {
-      detailEl.className = 'text-[11px] text-amber-300 truncate';
-      detailEl.innerText = `GPS ±${Math.round(accuracy)}m • Ask admin to assign site`;
-    }
+    if (detailEl) detailEl.innerText = `Accuracy ±${Math.round(accuracy)}m`;
     if (inBtn) inBtn.disabled = true;
     if (outBtn && !outBtn.dataset.completedDay) outBtn.disabled = true;
     return;
@@ -981,125 +1017,75 @@ function updateSupervisorGeofenceCard(latitude, longitude, accuracy) {
   }
 }
 
-function handleGpsSuccess(pos) {
+function refreshGPS() {
   const statusEl = document.getElementById('uiGpsReadout');
+  const inBtn = document.getElementById('uiEmpClockInBtn');
+  const outBtn = document.getElementById('uiEmpClockOutBtn');
   const supInBtn = document.getElementById('uiSupClockInBtn');
   const supOutBtn = document.getElementById('uiSupClockOutBtn');
 
-  const { latitude, longitude, accuracy } = pos.coords;
-  const ageMs = Date.now() - pos.timestamp;
-
-  if (ageMs > 20000 || accuracy > 180 || accuracy === 0) {
-    liveCoords = null;
-    if (statusEl) {
-      statusEl.className = 'text-[10px] text-amber-400 truncate';
-      statusEl.innerText = `Weak GPS (±${Math.round(accuracy)}m)`;
-    }
-    setLocationCardsError('WEAK GPS', `Signal accuracy ±${Math.round(accuracy)}m (need ≤180m). Move near open sky & tap GPS.`);
-    return;
-  }
-
-  if (gpsReadings.length > 0) {
-    const prev = gpsReadings[gpsReadings.length - 1];
-    const jump = haversineMeters(prev.lat, prev.lng, latitude, longitude);
-    const dt = (Date.now() - prev.time) / 1000;
-    if (dt > 0 && jump / dt > 80) {
-      liveCoords = null;
-      if (statusEl) {
-        statusEl.className = 'text-[10px] text-rose-400 truncate';
-        statusEl.innerText = 'GPS jump blocked';
-      }
-      setLocationCardsError('GPS JUMP', 'Unrealistic location jump detected. Tap GPS to retry.');
-      return;
-    }
-  }
-
-  gpsReadings.push({ lat: latitude, lng: longitude, time: Date.now() });
-  liveCoords = { latitude, longitude, accuracy };
-
-  const inside =
-    currentLocation && currentLocation.latitude != null && currentLocation.longitude != null
-      ? haversineMeters(latitude, longitude, currentLocation.latitude, currentLocation.longitude) <= Number(currentLocation.radius_meters || 150)
-      : false;
-
-  if (supInBtn) supInBtn.disabled = !inside;
-  if (supOutBtn) supOutBtn.disabled = !inside;
-
-  if (statusEl) {
-    statusEl.className = 'text-[10px] text-emerald-400 truncate';
-    statusEl.innerText = `GPS ±${Math.round(accuracy)}m`;
-  }
-  updateEmployeeGeofenceCard(latitude, longitude, accuracy);
-  updateSupervisorGeofenceCard(latitude, longitude, accuracy);
-}
-
-function handleGpsError(err) {
-  const statusEl = document.getElementById('uiGpsReadout');
-  liveCoords = null;
-
-  let shortMsg = 'Enable High GPS';
-  let badge = 'GPS ERROR';
-  let detail = 'Turn on Phone Location & allow browser access, then tap GPS.';
-
-  if (err?.code === 1) {
-    shortMsg = 'Location Denied';
-    badge = 'GPS BLOCKED';
-    detail = 'Allow Location permission in browser/app settings, then tap GPS.';
-  } else if (err?.code === 2) {
-    shortMsg = 'GPS Unavailable';
-    badge = 'NO SIGNAL';
-    detail = 'Phone GPS unavailable. Turn on Device Location & move outdoors.';
-  } else if (err?.code === 3) {
-    shortMsg = 'GPS Timed Out';
-    badge = 'GPS TIMEOUT';
-    detail = 'Location fix timed out. Step near window/open sky & tap GPS.';
-  }
-
-  if (statusEl) {
-    statusEl.className = 'text-[10px] text-rose-400 truncate';
-    statusEl.innerText = shortMsg;
-  }
-  setLocationCardsError(badge, detail);
-}
-
-function refreshGPS() {
-  const statusEl = document.getElementById('uiGpsReadout');
-  const empBadgeEl = document.getElementById('uiEmpZoneBadge');
-  const empSiteEl = document.getElementById('uiEmpSiteTitle');
-  const empDetailEl = document.getElementById('uiEmpZoneDetail');
-
-  if (empSiteEl) empSiteEl.innerText = currentLocation?.name || 'Unassigned Site';
-  if (empBadgeEl) {
-    empBadgeEl.className = 'text-[10px] font-extrabold uppercase tracking-wider text-amber-400';
-    empBadgeEl.innerText = 'CHECKING ZONE...';
-  }
-  if (empDetailEl) {
-    empDetailEl.className = 'text-[11px] text-slate-400 truncate';
-    empDetailEl.innerText = 'Verifying location...';
-  }
-
-  if (statusEl) {
-    statusEl.className = 'text-[10px] text-slate-400 truncate';
-    statusEl.innerText = 'Checking GPS...';
-  }
-
+  if (statusEl) statusEl.innerText = 'Checking GPS...';
   if (!navigator.geolocation) {
     liveCoords = null;
     if (statusEl) statusEl.innerText = 'GPS unavailable';
-    setLocationCardsError('NO GPS', 'This browser does not support geolocation.');
     return;
   }
 
   navigator.geolocation.getCurrentPosition(
-    pos => handleGpsSuccess(pos),
-    () => {
-      navigator.geolocation.getCurrentPosition(
-        pos => handleGpsSuccess(pos),
-        err => handleGpsError(err),
-        { enableHighAccuracy: false, timeout: 10000, maximumAge: 10000 }
-      );
+    pos => {
+      const { latitude, longitude, accuracy } = pos.coords;
+      const ageMs = Date.now() - pos.timestamp;
+      if (ageMs > 15000 || accuracy > 120 || accuracy === 0) {
+        liveCoords = null;
+        if (statusEl) statusEl.innerText = `Weak GPS (±${Math.round(accuracy)}m)`;
+        if (inBtn) inBtn.disabled = true;
+        if (outBtn && !outBtn.dataset.completedDay) outBtn.disabled = true;
+        if (supInBtn) supInBtn.disabled = true;
+        if (supOutBtn) supOutBtn.disabled = true;
+        return;
+      }
+
+      if (gpsReadings.length > 0) {
+        const prev = gpsReadings[gpsReadings.length - 1];
+        const jump = haversineMeters(prev.lat, prev.lng, latitude, longitude);
+        const dt = (Date.now() - prev.time) / 1000;
+        if (dt > 0 && jump / dt > 80) {
+          liveCoords = null;
+          if (statusEl) statusEl.innerText = 'GPS jump blocked';
+          return;
+        }
+      }
+
+      gpsReadings.push({ lat: latitude, lng: longitude, time: Date.now() });
+      liveCoords = { latitude, longitude, accuracy };
+
+      const inside =
+        currentLocation && currentLocation.latitude != null && currentLocation.longitude != null
+          ? haversineMeters(latitude, longitude, currentLocation.latitude, currentLocation.longitude) <= Number(currentLocation.radius_meters || 150)
+          : false;
+
+      if (supInBtn) supInBtn.disabled = !inside;
+      if (supOutBtn) supOutBtn.disabled = !inside;
+
+      if (statusEl) {
+        statusEl.className = 'text-[10px] text-emerald-400 truncate';
+        statusEl.innerText = `GPS ±${Math.round(accuracy)}m`;
+      }
+      updateEmployeeGeofenceCard(latitude, longitude, accuracy);
+      updateSupervisorGeofenceCard(latitude, longitude, accuracy);
     },
-    { enableHighAccuracy: true, timeout: 12000, maximumAge: 5000 }
+    geoErr => {
+      liveCoords = null;
+      const codeMap = { 1: 'Permission Denied (Code 1)', 2: 'Position Unavailable (Code 2)', 3: 'GPS Timeout (Code 3)' };
+      const reason = codeMap[geoErr?.code] || geoErr?.message || 'Enable High GPS';
+      if (statusEl) {
+        statusEl.className = 'text-[10px] text-rose-400 truncate';
+        statusEl.innerText = reason;
+      }
+      const detailEl = document.getElementById('uiEmpZoneDetail');
+      if (detailEl) detailEl.innerText = reason;
+    },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
   );
 }
 
@@ -1201,8 +1187,8 @@ async function startCamera() {
     document.getElementById('uiCameraPlaceholder').classList.add('hidden');
     document.getElementById('uiSelfieImg').classList.add('hidden');
     document.getElementById('uiSnapBtn').classList.remove('hidden');
-  } catch {
-    alert('Camera permission is required.');
+  } catch (err) {
+    alert(`Camera permission is required (${err?.name || 'Error'}: ${err?.message || 'Access denied'}).`);
   }
 }
 
@@ -1254,8 +1240,6 @@ function captureSelfie() {
 
 // === EMPLOYEE DASHBOARD & PUNCH ===
 async function loadEmployeeDashboard() {
-  await refreshCurrentUserProfile();
-
   const today = getISTDateString();
   const siteId = currentUser.assigned_location_id || null;
 
@@ -1268,93 +1252,104 @@ async function loadEmployeeDashboard() {
     const autoOutText = isAutoClockOutEnabled(currentLocation) ? `Auto-Out ${formatShiftTime12(autoOut)}` : 'Auto-Out Off';
     document.getElementById('uiEmpSiteMeta').innerText =
       `${currentLocation.name} • ${formatShiftTime12(currentLocation.shift_start)}–${formatShiftTime12(currentLocation.shift_end)} • ${autoOutText}`;
+    document.getElementById('uiEmpSiteTitle').innerText = currentLocation.name;
   } else {
     document.getElementById('uiEmpSiteMeta').innerText = 'Site: Unassigned';
+    document.getElementById('uiEmpSiteTitle').innerText = 'Unassigned Site';
   }
 
   initEmployeeMap();
   refreshGPS();
 
-  const [{ data: holRows }, { data: log }, { data: lastOut }] = await Promise.all([
-    db.from('holidays').select('*').eq('holiday_date', today),
-    db.from('attendance_logs').select('*').eq('employee_id', currentUser.id).eq('work_date', today).maybeSingle(),
-    db
-      .from('attendance_logs')
-      .select('work_date, clock_out')
-      .eq('employee_id', currentUser.id)
-      .not('clock_out', 'is', null)
-      .order('clock_out', { ascending: false })
-      .limit(1)
-      .maybeSingle()
-  ]);
+  try {
+    const [{ data: holRows, error: holErr }, { data: log, error: logErr }, { data: lastOut }] = await Promise.all([
+      db.from('holidays').select('*').eq('holiday_date', today),
+      db.from('attendance_logs').select('*').eq('employee_id', currentUser.id).eq('work_date', today).maybeSingle(),
+      db
+        .from('attendance_logs')
+        .select('work_date, clock_out')
+        .eq('employee_id', currentUser.id)
+        .not('clock_out', 'is', null)
+        .order('clock_out', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+    ]);
 
-  const holTitle = buildHolidayMapForSite(holRows || [], siteId).get(today) || null;
-  const isSun = isSundayDateStr(today);
-  const badge = document.getElementById('uiEmpDayBadge');
-  if (holTitle) {
-    badge.innerText = `Holiday (${holTitle})`;
-    badge.classList.remove('hidden');
-  } else if (isSun) {
-    badge.innerText = 'Sunday';
-    badge.classList.remove('hidden');
-  } else {
-    badge.classList.add('hidden');
-  }
-
-  document.getElementById('uiEmpLastPunch').innerText = lastOut?.clock_out
-    ? `Last out: ${formatISTTime12(lastOut.clock_out)} (${lastOut.work_date})`
-    : 'Last out: --';
-
-  const inBtn = document.getElementById('uiEmpClockInBtn');
-  const outBtn = document.getElementById('uiEmpClockOutBtn');
-  delete outBtn.dataset.completedDay;
-
-  const inside =
-    liveCoords && currentLocation && currentLocation.latitude != null && currentLocation.longitude != null
-      ? haversineMeters(liveCoords.latitude, liveCoords.longitude, currentLocation.latitude, currentLocation.longitude) <= Number(currentLocation.radius_meters || 150)
-      : false;
-
-  if (log) {
-    if (log.clock_out) {
-      document.getElementById('uiEmpTodayStatus').innerText = `Done (${formatDurationHHMM(log.total_minutes)})`;
-      inBtn.classList.add('hidden');
-      outBtn.classList.remove('hidden');
-      outBtn.dataset.completedDay = '1';
-      outBtn.disabled = true;
-    } else {
-      document.getElementById('uiEmpTodayStatus').innerText = `In: ${formatISTTime12(log.clock_in)}`;
-      inBtn.classList.add('hidden');
-      outBtn.classList.remove('hidden');
-      outBtn.disabled = !inside;
+    if (holErr || logErr) {
+      reportGlobalError('Attendance Load Error', formatSupabaseOrNetworkError(holErr || logErr));
+      return;
     }
-  } else {
-    document.getElementById('uiEmpTodayStatus').innerText = 'Not Punched';
-    inBtn.classList.remove('hidden');
-    inBtn.disabled = !inside;
-    outBtn.classList.add('hidden');
+
+    const holTitle = buildHolidayMapForSite(holRows || [], siteId).get(today) || null;
+    const isSun = isSundayDateStr(today);
+    const badge = document.getElementById('uiEmpDayBadge');
+    if (holTitle) {
+      badge.innerText = `Holiday (${holTitle})`;
+      badge.classList.remove('hidden');
+    } else if (isSun) {
+      badge.innerText = 'Sunday';
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+
+    document.getElementById('uiEmpLastPunch').innerText = lastOut?.clock_out
+      ? `Last out: ${formatISTTime12(lastOut.clock_out)} (${lastOut.work_date})`
+      : 'Last out: --';
+
+    const inBtn = document.getElementById('uiEmpClockInBtn');
+    const outBtn = document.getElementById('uiEmpClockOutBtn');
+    delete outBtn.dataset.completedDay;
+
+    const inside =
+      liveCoords && currentLocation
+        ? haversineMeters(liveCoords.latitude, liveCoords.longitude, currentLocation.latitude, currentLocation.longitude) <= Number(currentLocation.radius_meters || 150)
+        : false;
+
+    if (log) {
+      if (log.clock_out) {
+        document.getElementById('uiEmpTodayStatus').innerText = `Done (${formatDurationHHMM(log.total_minutes)})`;
+        inBtn.classList.add('hidden');
+        outBtn.classList.remove('hidden');
+        outBtn.dataset.completedDay = '1';
+        outBtn.disabled = true;
+      } else {
+        document.getElementById('uiEmpTodayStatus').innerText = `In: ${formatISTTime12(log.clock_in)}`;
+        inBtn.classList.add('hidden');
+        outBtn.classList.remove('hidden');
+        outBtn.disabled = !inside;
+      }
+    } else {
+      document.getElementById('uiEmpTodayStatus').innerText = 'Not Punched';
+      inBtn.classList.remove('hidden');
+      inBtn.disabled = !inside;
+      outBtn.classList.add('hidden');
+    }
+
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const [{ data: monthLogs }, { data: monthHols }] = await Promise.all([
+      db.from('attendance_logs').select('*').eq('employee_id', currentUser.id).gte('work_date', monthStart),
+      db.from('holidays').select('*').gte('holiday_date', monthStart)
+    ]);
+
+    const holMap = buildHolidayMapForSite(monthHols || [], siteId);
+    let totalMins = 0;
+    let totalOtMins = 0;
+    let presentScore = 0;
+
+    (monthLogs || []).forEach(l => {
+      totalMins += l.total_minutes || 0;
+      const isSunOrHol = isSundayDateStr(l.work_date) || holMap.has(l.work_date);
+      totalOtMins += computeDayOvertimeMinutes(l, isSunOrHol);
+      presentScore += !isSunOrHol && l.clock_out && isHalfDayWorked(l, false) ? 0.5 : 1;
+    });
+
+    document.getElementById('uiEmpStatPresent').innerText = presentScore;
+    document.getElementById('uiEmpStatOT').innerText = formatDurationHHMM(totalOtMins);
+    document.getElementById('uiEmpStatWorked').innerText = formatDurationHHMM(totalMins);
+  } catch (err) {
+    reportGlobalError('Dashboard Network Error', formatSupabaseOrNetworkError(err, 'Unable to load dashboard data.'));
   }
-
-  const monthStart = `${today.slice(0, 7)}-01`;
-  const [{ data: monthLogs }, { data: monthHols }] = await Promise.all([
-    db.from('attendance_logs').select('*').eq('employee_id', currentUser.id).gte('work_date', monthStart),
-    db.from('holidays').select('*').gte('holiday_date', monthStart)
-  ]);
-
-  const holMap = buildHolidayMapForSite(monthHols || [], siteId);
-  let totalMins = 0;
-  let totalOtMins = 0;
-  let presentScore = 0;
-
-  (monthLogs || []).forEach(l => {
-    totalMins += l.total_minutes || 0;
-    const isSunOrHol = isSundayDateStr(l.work_date) || holMap.has(l.work_date);
-    totalOtMins += computeDayOvertimeMinutes(l, isSunOrHol);
-    presentScore += !isSunOrHol && l.clock_out && isHalfDayWorked(l, false) ? 0.5 : 1;
-  });
-
-  document.getElementById('uiEmpStatPresent').innerText = presentScore;
-  document.getElementById('uiEmpStatOT').innerText = formatDurationHHMM(totalOtMins);
-  document.getElementById('uiEmpStatWorked').innerText = formatDurationHHMM(totalMins);
 }
 
 function initiatePunch(type) {
@@ -1456,13 +1451,13 @@ async function handlePunch(type) {
     const fileName = `${today}_${currentUser.emp_code}_IN_${Date.now()}.jpg`;
     const { error: upErr } = await db.storage.from('selfies').upload(fileName, capturedBlob);
     if (upErr) {
-      showPunchToast(upErr.message);
+      showPunchToast(formatSupabaseOrNetworkError(upErr));
       return;
     }
     const { data: pubUrl } = db.storage.from('selfies').getPublicUrl(fileName);
     capturedBlob = null;
 
-    const { error } = await db.from('attendance_logs').insert({
+    const { error, status: httpStatus } = await db.from('attendance_logs').insert({
       employee_id: currentUser.id,
       location_id: currentLocation?.id || null,
       work_date: today,
@@ -1473,7 +1468,7 @@ async function handlePunch(type) {
       in_accuracy: liveCoords.accuracy,
       selfie_url: pubUrl.publicUrl
     });
-    if (error) showPunchToast(error.message);
+    if (error) showPunchToast(formatSupabaseOrNetworkError({ ...error, status: httpStatus }));
     else {
       showPunchToast(`Clocked In at ${formatISTTime12(nowIso)} (${status})`);
       if (isSupervisorRole(currentUser?.role)) loadSupervisorDashboard();
@@ -1494,7 +1489,7 @@ async function handlePunch(type) {
     const fileName = `${today}_${currentUser.emp_code}_OUT_${Date.now()}.jpg`;
     const { error: upErr } = await db.storage.from('selfies').upload(fileName, capturedBlob);
     if (upErr) {
-      showPunchToast(upErr.message);
+      showPunchToast(formatSupabaseOrNetworkError(upErr));
       return;
     }
     const { data: pubUrl } = db.storage.from('selfies').getPublicUrl(fileName);
@@ -1514,7 +1509,7 @@ async function handlePunch(type) {
       else if (nowMs < shiftEndMs - 15 * 60000 && !finalStatus.includes('Early Out')) finalStatus = `${finalStatus} (Early Out)`;
     }
 
-    const { error } = await db
+    const { error, status: httpStatus } = await db
       .from('attendance_logs')
       .update({
         clock_out: nowIso,
@@ -1526,7 +1521,7 @@ async function handlePunch(type) {
       })
       .eq('id', existing.id);
 
-    if (error) showPunchToast(error.message);
+    if (error) showPunchToast(formatSupabaseOrNetworkError({ ...error, status: httpStatus }));
     else {
       showPunchToast(`Clocked Out at ${formatISTTime12(nowIso)} (${formatDurationHHMM(minsWorked)})`);
       if (isSupervisorRole(currentUser?.role)) loadSupervisorDashboard();
@@ -1581,8 +1576,6 @@ function switchSupMenuTab(panelId) {
 }
 
 async function loadSupervisorDashboard() {
-  await refreshCurrentUserProfile();
-
   const ownSiteId = currentUser.assigned_location_id || null;
   const siteName = currentLocation?.name || (ownSiteId ? 'Assigned Site' : 'Unassigned');
   const today = getISTDateString();
@@ -1598,12 +1591,17 @@ async function loadSupervisorDashboard() {
   initSupervisorMap();
   refreshSupervisorGPS();
 
-  const { data: selfLog } = await db
+  const { data: selfLog, error: selfErr } = await db
     .from('attendance_logs')
     .select('*')
     .eq('employee_id', currentUser.id)
     .eq('work_date', today)
     .maybeSingle();
+
+  if (selfErr) {
+    reportGlobalError('Supervisor Load Error', formatSupabaseOrNetworkError(selfErr));
+    return;
+  }
 
   const ownBox = document.getElementById('uiSupOwnEntryBox');
   if (ownBox) {
@@ -1699,7 +1697,7 @@ async function loadSupervisorSiteHolidays() {
     .order('holiday_date', { ascending: true });
 
   if (error) {
-    listEl.innerHTML = `<p class="text-xs text-rose-400">${error.message}</p>`;
+    listEl.innerHTML = `<p class="text-xs text-rose-400">${formatSupabaseOrNetworkError(error)}</p>`;
     return;
   }
 
@@ -1743,7 +1741,7 @@ async function addSupervisorSiteHoliday() {
   const { error } = await db.from('holidays').insert({ title, holiday_date: holidayDate, location_id: ownSiteId });
   if (error) {
     msgEl.className = 'text-xs text-rose-400';
-    msgEl.innerText = error.message;
+    msgEl.innerText = formatSupabaseOrNetworkError(error);
     return;
   }
 
@@ -1757,7 +1755,7 @@ async function deleteSupervisorSiteHoliday(id) {
   const ownSiteId = currentUser?.assigned_location_id || null;
   if (!ownSiteId || !confirm('Delete this site holiday?')) return;
   const { error } = await db.from('holidays').delete().eq('id', id).eq('location_id', ownSiteId);
-  if (error) return alert(error.message);
+  if (error) return alert(formatSupabaseOrNetworkError(error));
   loadSupervisorSiteHolidays();
 }
 
@@ -1800,7 +1798,7 @@ async function submitManualAttendance() {
     });
     if (error) {
       msgEl.className = 'text-xs text-rose-400';
-      msgEl.innerText = error.message;
+      msgEl.innerText = formatSupabaseOrNetworkError(error);
       return;
     }
     document.getElementById('uiSupManualRemark').value = '';
@@ -1818,7 +1816,7 @@ async function submitManualAttendance() {
     const { error } = await db.from('attendance_logs').update({ clock_out: nowIso, total_minutes: minsWorked }).eq('id', existing.id);
     if (error) {
       msgEl.className = 'text-xs text-rose-400';
-      msgEl.innerText = error.message;
+      msgEl.innerText = formatSupabaseOrNetworkError(error);
       return;
     }
     document.getElementById('uiSupManualRemark').value = '';
@@ -2365,7 +2363,7 @@ async function openHistoryDrawer(initDates = true) {
   labelEl.innerText = `${formatDisplayDateDDMMYYYY(rangeStart)} – ${formatDisplayDateDDMMYYYY(rangeEnd)}`;
   const siteId = currentUser.assigned_location_id || null;
 
-  const [{ data: logs }, { data: hols }] = await Promise.all([
+  const [{ data: logs, error: logsErr }, { data: hols, error: holsErr }] = await Promise.all([
     db
       .from('attendance_logs')
       .select('*, locations(shift_end, ot_grace_minutes, half_day_minutes)')
@@ -2375,6 +2373,11 @@ async function openHistoryDrawer(initDates = true) {
       .order('work_date', { ascending: false }),
     db.from('holidays').select('*').gte('holiday_date', rangeStart).lte('holiday_date', rangeEnd)
   ]);
+
+  if (logsErr || holsErr) {
+    listEl.innerHTML = `<p class="text-rose-400">${formatSupabaseOrNetworkError(logsErr || holsErr)}</p>`;
+    return;
+  }
 
   const holMap = buildHolidayMapForSite(hols || [], siteId);
   const logMap = new Map((logs || []).map(l => [l.work_date, l]));
@@ -2527,7 +2530,7 @@ async function loadAdminLogsForDate(targetDate = null) {
 
   if (error) {
     const container = document.getElementById('uiAdminLogsList');
-    if (container) container.innerHTML = `<p class="text-xs text-rose-400">${error.message}</p>`;
+    if (container) container.innerHTML = `<p class="text-xs text-rose-400">${formatSupabaseOrNetworkError(error)}</p>`;
     return;
   }
 
@@ -2618,7 +2621,7 @@ async function addAttendanceEntry() {
 
     if (error) {
       msgEl.className = 'text-xs text-rose-400';
-      msgEl.innerText = error.message;
+      msgEl.innerText = formatSupabaseOrNetworkError(error);
       return;
     }
 
@@ -2644,7 +2647,7 @@ async function addAttendanceEntry() {
 
   if (error) {
     msgEl.className = 'text-xs text-rose-400';
-    msgEl.innerText = error.message;
+    msgEl.innerText = formatSupabaseOrNetworkError(error);
   } else {
     if (document.getElementById('uiAddLogRemark')) document.getElementById('uiAddLogRemark').value = '';
     if (document.getElementById('uiAddLogOut')) document.getElementById('uiAddLogOut').value = '';
@@ -2664,7 +2667,7 @@ async function deleteClockEntry(logId) {
   if (reason === null) return;
 
   const { error } = await db.from('attendance_logs').delete().eq('id', logId);
-  if (error) return alert(error.message);
+  if (error) return alert(formatSupabaseOrNetworkError(error));
   await loadAdminLogsForDate(log.work_date);
 }
 
@@ -2683,7 +2686,7 @@ async function forceClockOutEntry(logId) {
     .from('attendance_logs')
     .update({ clock_out: nowIso, total_minutes: minsWorked, status: updatedStatus })
     .eq('id', logId);
-  if (error) return alert(error.message);
+  if (error) return alert(formatSupabaseOrNetworkError(error));
   await loadAdminLogsForDate(log.work_date);
 }
 
@@ -2711,7 +2714,7 @@ async function editClockEntry(logId) {
   const st = formatStatusWithRemark(cleanBase, `Edited by ${currentUser.emp_code}`, reason || 'Edited by Admin');
 
   const { error } = await db.from('attendance_logs').update({ clock_in: inIso, clock_out: outIso, total_minutes: mins, status: st }).eq('id', logId);
-  if (error) return alert(error.message);
+  if (error) return alert(formatSupabaseOrNetworkError(error));
   await loadAdminLogsForDate(log.work_date);
 }
 
@@ -2732,7 +2735,7 @@ async function loadAdminDashboard() {
   adminSelectedLogDate = selectedLogDate;
   if (logDateEl && !logDateEl.value) logDateEl.value = selectedLogDate;
 
-  const [{ data: staff }, { data: todayLogs }, { data: selectedDateLogs }, { data: sites }, { data: holidays }] = await Promise.all([
+  const [{ data: staff, error: staffErr }, { data: todayLogs, error: logsErr }, { data: selectedDateLogs }, { data: sites, error: sitesErr }, { data: holidays }] = await Promise.all([
     db.from('employees').select('*, locations(name)').order('emp_code', { ascending: true }),
     db.from('attendance_logs').select('*, employees(full_name, emp_code, role), locations(*)').eq('work_date', today),
     selectedLogDate === today
@@ -2741,6 +2744,11 @@ async function loadAdminDashboard() {
     db.from('locations').select('*'),
     db.from('holidays').select('*').order('holiday_date', { ascending: true })
   ]);
+
+  if (staffErr || logsErr || sitesErr) {
+    reportGlobalError('Admin Dashboard Error', formatSupabaseOrNetworkError(staffErr || logsErr || sitesErr));
+    return;
+  }
 
   adminSitesCache = sites || [];
   adminStaffCache = staff || [];
@@ -2774,9 +2782,25 @@ async function loadAdminDashboard() {
     holSiteEl.value = prev;
   }
 
-  document.getElementById('uiNewEmpSite').innerHTML = adminSitesCache
-    .map(s => `<option value="${s.id}">${s.name} (${formatShiftTime12(s.shift_start)}–${formatShiftTime12(s.shift_end)})</option>`)
-    .join('');
+  const siteOptionsHtml =
+    '<option value="">Unassigned</option>' +
+    adminSitesCache
+      .map(s => `<option value="${s.id}">${s.name} (${formatShiftTime12(s.shift_start)}–${formatShiftTime12(s.shift_end)})</option>`)
+      .join('');
+
+  const newEmpSiteEl = document.getElementById('uiNewEmpSite');
+  if (newEmpSiteEl) {
+    const prevNewSite = newEmpSiteEl.value;
+    newEmpSiteEl.innerHTML = siteOptionsHtml;
+    newEmpSiteEl.value = prevNewSite;
+  }
+
+  const editEmpSiteEl = document.getElementById('uiEditEmpSite');
+  if (editEmpSiteEl) {
+    const prevEditSite = editEmpSiteEl.value;
+    editEmpSiteEl.innerHTML = siteOptionsHtml;
+    editEmpSiteEl.value = prevEditSite;
+  }
 
   adminTodayLogsCache = todayLogs || [];
   adminDateLogsCache = selectedLogDate === today ? adminTodayLogsCache : selectedDateLogs || [];
@@ -2861,7 +2885,7 @@ async function addLocation() {
     delete fallbackPayload.enforce_entry_window;
     ({ error } = await db.from('locations').insert(fallbackPayload));
   }
-  if (error) return alert(error.message);
+  if (error) return alert(formatSupabaseOrNetworkError(error));
   loadAdminDashboard();
 }
 
@@ -2881,7 +2905,7 @@ async function addEmployee() {
     assigned_location_id: assignedLocationId,
     is_active: true
   });
-  if (error) return alert(error.message);
+  if (error) return alert(formatSupabaseOrNetworkError(error));
   document.getElementById('uiNewEmpName').value = '';
   document.getElementById('uiNewEmpCode').value = '';
   document.getElementById('uiNewEmpPin').value = '';
@@ -2895,7 +2919,7 @@ async function addHoliday() {
   if (!title || !holidayDate) return alert('Enter holiday title and date.');
 
   const { error } = await db.from('holidays').insert({ title, holiday_date: holidayDate, location_id: locationId });
-  if (error) return alert(error.message);
+  if (error) return alert(formatSupabaseOrNetworkError(error));
   document.getElementById('uiHolTitle').value = '';
   loadAdminDashboard();
 }
@@ -2972,7 +2996,7 @@ async function saveEditedLocation() {
     ({ error } = await db.from('locations').update(fallbackUpdate).eq('id', id));
   }
 
-  if (error) return alert(error.message);
+  if (error) return alert(formatSupabaseOrNetworkError(error));
   closeEditSiteModal();
   loadAdminDashboard();
 }
@@ -2980,42 +3004,76 @@ async function saveEditedLocation() {
 async function deleteLocation(id) {
   if (!confirm('Delete this site?')) return;
   const { error } = await db.from('locations').delete().eq('id', id);
-  if (error) return alert(error.message);
+  if (error) return alert(formatSupabaseOrNetworkError(error));
   loadAdminDashboard();
 }
 
 async function editEmployee(id) {
-  const { data: emp } = await db.from('employees').select('*').eq('id', id).single();
-  if (!emp) return;
-  const fullName = prompt('Full Name:', emp.full_name);
-  if (fullName === null) return;
-  const pinCode = prompt('PIN:', emp.pin_code);
-  if (pinCode === null) return;
-  const roleInput = prompt('Role (supervisor, service_engineer, technician, helper, trainee, employee):', normalizeRoleKey(emp.role));
-  if (roleInput === null) return;
-  const currSite = emp.assigned_location_id ? adminSitesCache.find(s => s.id === emp.assigned_location_id)?.name || 'NONE' : 'NONE';
-  const siteInput = prompt(`Site (NONE or exact name): ${adminSitesCache.map(s => s.name).join(', ')}`, currSite);
-  if (siteInput === null) return;
+  const { data: emp, error } = await db.from('employees').select('*').eq('id', id).single();
+  if (error || !emp) return alert(formatSupabaseOrNetworkError(error, 'Employee not found.'));
 
-  let nextLoc = null;
-  if (siteInput.trim() && siteInput.trim().toUpperCase() !== 'NONE') {
-    const found = adminSitesCache.find(s => s.name.toLowerCase() === siteInput.trim().toLowerCase());
-    if (!found) return alert('Site not found.');
-    nextLoc = found.id;
+  const siteSelect = document.getElementById('uiEditEmpSite');
+  if (siteSelect) {
+    siteSelect.innerHTML =
+      '<option value="">Unassigned</option>' +
+      adminSitesCache
+        .map(s => `<option value="${s.id}">${s.name} (${formatShiftTime12(s.shift_start)}–${formatShiftTime12(s.shift_end)})</option>`)
+        .join('');
+    siteSelect.value = emp.assigned_location_id || '';
+  }
+
+  document.getElementById('uiEditEmpId').value = emp.id;
+  document.getElementById('uiEditEmpCodeLabel').innerText = `Staff Code: ${emp.emp_code || ''}`;
+  document.getElementById('uiEditEmpName').value = emp.full_name || '';
+  document.getElementById('uiEditEmpPin').value = emp.pin_code || '';
+  document.getElementById('uiEditEmpRole').value = normalizeRoleKey(emp.role);
+  document.getElementById('uiEditEmpModal')?.classList.remove('hidden');
+}
+
+function closeEditEmpModal() {
+  document.getElementById('uiEditEmpModal')?.classList.add('hidden');
+}
+
+async function saveEditedEmployee() {
+  const id = document.getElementById('uiEditEmpId')?.value;
+  const fullName = document.getElementById('uiEditEmpName')?.value.trim() || '';
+  const pinCode = document.getElementById('uiEditEmpPin')?.value.trim() || '';
+  const role = normalizeRoleKey(document.getElementById('uiEditEmpRole')?.value);
+  const nextLoc = document.getElementById('uiEditEmpSite')?.value || null;
+
+  if (!id || !fullName || !/^\d{4,6}$/.test(pinCode)) {
+    return alert('Enter a valid name and 4 to 6 digit PIN.');
   }
 
   const { error } = await db
     .from('employees')
-    .update({ full_name: fullName.trim() || emp.full_name, pin_code: pinCode.trim() || emp.pin_code, role: normalizeRoleKey(roleInput), assigned_location_id: nextLoc })
+    .update({
+      full_name: fullName,
+      pin_code: pinCode,
+      role,
+      assigned_location_id: nextLoc
+    })
     .eq('id', id);
-  if (error) return alert(error.message);
+
+  if (error) return alert(formatSupabaseOrNetworkError(error));
+
+  if (currentUser && String(currentUser.id) === String(id)) {
+    currentUser.full_name = fullName;
+    currentUser.pin_code = pinCode;
+    currentUser.role = role;
+    currentUser.assigned_location_id = nextLoc;
+    currentUser.locations = nextLoc ? adminSitesCache.find(s => String(s.id) === String(nextLoc)) || null : null;
+    localStorage.setItem('ks_user', JSON.stringify(currentUser));
+  }
+
+  closeEditEmpModal();
   loadAdminDashboard();
 }
 
 async function deleteEmployee(id) {
   if (!confirm('Delete crew member?')) return;
   const { error } = await db.from('employees').delete().eq('id', id);
-  if (error) return alert(error.message);
+  if (error) return alert(formatSupabaseOrNetworkError(error));
   loadAdminDashboard();
 }
 
@@ -3041,14 +3099,14 @@ async function editHoliday(id) {
     .from('holidays')
     .update({ title: title.trim() || hol.title, holiday_date: dateStr.trim() || hol.holiday_date, location_id: nextLoc })
     .eq('id', id);
-  if (error) return alert(error.message);
+  if (error) return alert(formatSupabaseOrNetworkError(error));
   loadAdminDashboard();
 }
 
 async function deleteHoliday(id) {
   if (!confirm('Delete holiday?')) return;
   const { error } = await db.from('holidays').delete().eq('id', id);
-  if (error) return alert(error.message);
+  if (error) return alert(formatSupabaseOrNetworkError(error));
   loadAdminDashboard();
 }
 
