@@ -840,6 +840,17 @@ async function initApp() {
 // === GPS, LOCATION-ON PROMPT, GEOFENCE & MAPS ===
 let locationPermissionWatcherBound = false;
 
+function getDeviceLocationSettingsGuide() {
+  const ua = navigator.userAgent || '';
+  if (/android/i.test(ua)) {
+    return 'Android: Swipe down Quick Settings → turn Location ON, or open Settings → Apps → your browser → Permissions → Location → Allow.';
+  }
+  if (/iphone|ipad|ipod/i.test(ua)) {
+    return 'iPhone/iPad: Open Settings → Privacy & Security → Location Services (ON), then select your browser → While Using the App.';
+  }
+  return 'Device/Browser: Turn on Location in your device settings and click the site permission/lock icon in the address bar to Allow Location.';
+}
+
 function showLocationOffPrompt(reasonText = '', hintText = '') {
   if (!currentUser || isAdminRole(currentUser.role)) return;
 
@@ -902,7 +913,7 @@ function bindLocationPermissionWatcher() {
         } else if (permStatus.state === 'denied') {
           showLocationOffPrompt(
             'Location permission is blocked in browser/app settings.',
-            'Open Browser Site Settings → Permissions → Location → Allow, then tap "Turn On Location".'
+            `${getDeviceLocationSettingsGuide()} Then tap "Turn On Location".`
           );
         }
       };
@@ -916,7 +927,7 @@ function requestEnableLocation() {
   if (!navigator.geolocation) {
     showLocationOffPrompt(
       'This browser or device does not support GPS location.',
-      'Open this portal in Chrome, Edge, or Safari with device Location enabled.'
+      getDeviceLocationSettingsGuide()
     );
     return;
   }
@@ -952,20 +963,22 @@ function requestEnableLocation() {
         }
       });
 
+      const deviceGuide = getDeviceLocationSettingsGuide();
+
       if (geoErr?.code === 1) {
         showLocationOffPrompt(
-          'Location permission was denied.',
-          'Enable Location in your phone Quick Settings AND allow Location for this site in Browser Settings, then tap "Turn On Location".'
+          'Location permission is blocked in your browser or device settings.',
+          `${deviceGuide} Then tap "Turn On Location" again.`
         );
       } else if (geoErr?.code === 2) {
         showLocationOffPrompt(
           'Device GPS / Location Services is turned OFF.',
-          'Swipe down your phone Quick Settings → tap Location (GPS) ON with High Accuracy, then tap "Turn On Location".'
+          `${deviceGuide} Then tap "Turn On Location" again.`
         );
       } else {
         showLocationOffPrompt(
           'Unable to get GPS fix (timed out).',
-          'Make sure phone Location (GPS) is switched ON and step near an open area, then tap "Turn On Location".'
+          `${deviceGuide} Move to an open area and tap "Turn On Location".`
         );
       }
       refreshGPS();
@@ -1233,7 +1246,7 @@ function refreshGPS() {
   if (!navigator.geolocation) {
     liveCoords = null;
     if (statusEl) statusEl.innerText = 'GPS unavailable';
-    showLocationOffPrompt('GPS geolocation is unavailable on this browser.');
+    showLocationOffPrompt('GPS geolocation is unavailable on this browser.', getDeviceLocationSettingsGuide());
     return;
   }
 
@@ -1308,7 +1321,8 @@ function refreshGPS() {
       showLocationOffPrompt(
         geoErr?.code === 1
           ? 'Location access is blocked. Tap "Turn On Location" or enable Location permission in browser settings.'
-          : 'Device Location (GPS) is off. Tap "Turn On Location" and turn on GPS on your phone.'
+          : 'Device Location (GPS) is off. Tap "Turn On Location" and turn on GPS on your phone.',
+        getDeviceLocationSettingsGuide()
       );
     },
     { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
@@ -2784,7 +2798,6 @@ async function addAttendanceEntry() {
     return;
   }
 
-  // Do not add or update if In time is empty or invalid
   if (!inHHMM || !isValid24HourHHMM(inHHMM)) {
     msgEl.className = 'text-xs text-rose-400';
     msgEl.innerText = 'Time is empty or invalid (24h HH:MM required). Entry not saved.';
