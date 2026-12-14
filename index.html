@@ -827,8 +827,8 @@
 
   </div>
 
-  <!-- CUSTOM CONFIRMATION MODAL -->
-  <div id="uiConfirmModal" class="hidden fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+  <!-- CUSTOM CONFIRMATION MODAL (z-[60] so it always appears above edit modals at z-50) -->
+  <div id="uiConfirmModal" class="hidden fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-4">
     <div class="w-full max-w-sm bg-slate-900 border border-slate-700 rounded-2xl p-4 space-y-3 shadow-2xl">
       <div>
         <p id="uiConfirmBadge" class="text-[10px] font-extrabold uppercase tracking-wider text-cyan-400">Confirm Action</p>

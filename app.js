@@ -116,6 +116,12 @@ function requestConfirmModal({
   accent = 'cyan',
   rows = []
 }) {
+  if (typeof pendingConfirmResolver === 'function') {
+    const prevResolver = pendingConfirmResolver;
+    pendingConfirmResolver = null;
+    prevResolver(false);
+  }
+
   const modal = document.getElementById('uiConfirmModal');
   const badgeEl = document.getElementById('uiConfirmBadge');
   const titleEl = document.getElementById('uiConfirmTitle');
@@ -3634,11 +3640,12 @@ async function editHoliday(id) {
     confirmText: 'Save Holiday',
     accent: 'cyan',
     rows: [
-      { label: 'Title', value: nextTitle },
+      { label: 'Holiday', value: nextTitle },
       { label: 'Date', value: nextDate },
       { label: 'Scope', value: nextSiteLabel }
     ]
   });
+
   if (!confirmed) return;
 
   const { error } = await db
@@ -3667,24 +3674,16 @@ async function deleteHoliday(id) {
   loadAdminDashboard();
 }
 
-// === DATE & REPORT HELPERS ===
-function formatDisplayDateDDMMYYYY(isoDateStr) {
-  const [y, m, d] = isoDateStr.split('-');
-  return `${d}-${m}-${y}`;
+// === DATE, TIME & EXPORT HELPERS ===
+function formatDisplayDateDDMMYYYY(dateStr) {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr || '';
+  const [y, m, d] = dateStr.split('-');
+  return `${d}/${m}/${y}`;
 }
 
-function getWeekdayName(isoDateStr) {
-  const [y, m, d] = isoDateStr.split('-').map(Number);
-  return ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][
-    new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).getUTCDay()
-  ];
-}
-
-function formatTime12Lower(isoOrDate) {
-  if (!isoOrDate) return '-';
-  const d = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
-  if (Number.isNaN(d.getTime())) return '-';
-  return d
+function formatTime12Lower(isoStr) {
+  if (!isoStr) return '-';
+  return new Date(isoStr)
     .toLocaleTimeString('en-IN', {
       timeZone: IST_TZ,
       hour: '2-digit',
@@ -3694,234 +3693,192 @@ function formatTime12Lower(isoOrDate) {
     .toLowerCase();
 }
 
+function getWeekdayName(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).toLocaleDateString('en-US', {
+    timeZone: 'UTC',
+    weekday: 'long'
+  });
+}
+
 function enumerateDateRange(startStr, endStr) {
   const dates = [];
   const [sy, sm, sd] = startStr.split('-').map(Number);
   const [ey, em, ed] = endStr.split('-').map(Number);
-  let cur = Date.UTC(sy, sm - 1, sd, 12, 0, 0);
-  const end = Date.UTC(ey, em - 1, ed, 12, 0, 0);
+  const cur = new Date(Date.UTC(sy, sm - 1, sd, 12, 0, 0));
+  const end = new Date(Date.UTC(ey, em - 1, ed, 12, 0, 0));
   while (cur <= end) {
-    dates.push(new Date(cur).toISOString().slice(0, 10));
-    cur += 86400000;
+    dates.push(cur.toISOString().slice(0, 10));
+    cur.setUTCDate(cur.getUTCDate() + 1);
   }
   return dates;
 }
 
-async function fetchReportRangeData() {
-  const today = getISTDateString();
-  const startDate = document.getElementById('uiExportFrom')?.value || `${today.slice(0, 7)}-01`;
-  const endDate = document.getElementById('uiExportTo')?.value || today;
-  if (startDate > endDate) {
-    alert('Start date cannot be after end date.');
-    return null;
-  }
-
-  const [{ data: employees }, { data: logs }, { data: holidays }] = await Promise.all([
-    db.from('employees').select('id, emp_code, full_name, role, assigned_location_id, locations(id, name, shift_start, shift_end, ot_grace_minutes, half_day_minutes)').order('emp_code', { ascending: true }),
-    db.from('attendance_logs').select('*, locations(name, shift_start, shift_end, ot_grace_minutes, half_day_minutes)').gte('work_date', startDate).lte('work_date', endDate),
-    db.from('holidays').select('*').gte('holiday_date', startDate).lte('holiday_date', endDate)
-  ]);
-
-  return {
-    startDate,
-    endDate,
-    dates: enumerateDateRange(startDate, endDate),
-    employees: (employees || []).filter(e => !isAdminRole(e.role)),
-    logs: logs || [],
-    holidays: holidays || []
-  };
+function sanitizeSheetName(name, fallback = 'Sheet') {
+  const cleaned = String(name || fallback)
+    .replace(/[\\/?*[\]:]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (cleaned || fallback).slice(0, 31);
 }
 
-function buildAdminReportDataset(data) {
-  const { startDate, endDate, dates, employees, logs, holidays } = data;
-  const logByEmpDate = new Map();
-  logs.forEach(l => logByEmpDate.set(`${l.employee_id}|${l.work_date}`, l));
+async function fetchRangeReportData(startDate, endDate) {
+  const [{ data: employees }, { data: logs }, { data: holidays }, { data: sites }] = await Promise.all([
+    db.from('employees').select('*, locations(name, shift_end, ot_grace_minutes, half_day_minutes)').order('emp_code', { ascending: true }),
+    db
+      .from('attendance_logs')
+      .select('*, employees(full_name, emp_code, role, assigned_location_id), locations(name, shift_end, ot_grace_minutes, half_day_minutes)')
+      .gte('work_date', startDate)
+      .lte('work_date', endDate)
+      .order('work_date', { ascending: true }),
+    db.from('holidays').select('*').gte('holiday_date', startDate).lte('holiday_date', endDate),
+    db.from('locations').select('*').order('name', { ascending: true })
+  ]);
 
-  const sheet1Rows = [
-    ['KS ELECTRO SOLUTIONS — MONTHLY / PERIOD ATTENDANCE & PAYROLL REGISTER'],
-    [`Reporting Period: ${formatDisplayDateDDMMYYYY(startDate)} to ${formatDisplayDateDDMMYYYY(endDate)}`, '', '', `Total Staff: ${employees.length}`, '', '', 'Basis: Paid Days = Present + Holidays + Sundays'],
-    [],
-    ['Emp Code', 'Employee Name', 'Role', 'Assigned Site', 'Present Days', 'Half Days', 'Holidays', 'Sundays', 'Total Paid Days', 'Leave Days', 'Total Worked', 'Total Overtime']
-  ];
+  const activeStaff = (employees || []).filter(e => !isAdminRole(e.role));
+  const dates = enumerateDateRange(startDate, endDate);
+  const today = getISTDateString();
 
-  const sheet2Rows = [
-    ['KS ELECTRO SOLUTIONS — DAILY ATTENDANCE & OVERTIME LOGS'],
-    [`Reporting Period: ${formatDisplayDateDDMMYYYY(startDate)} to ${formatDisplayDateDDMMYYYY(endDate)}`, '', '', `Generated: ${getISTDateString()} IST`],
-    [],
-    ['Date', 'Day / Occasion', 'Emp Code', 'Employee Name', 'Role', 'Site', 'Status', 'Clock In', 'Clock Out', 'Worked', 'Overtime']
-  ];
+  const logLookup = new Map();
+  (logs || []).forEach(l => {
+    logLookup.set(`${l.employee_id}_${l.work_date}`, l);
+  });
 
-  employees.forEach(emp => {
+  const staffReports = activeStaff.map(emp => {
     const empSiteId = emp.assigned_location_id || null;
-    const empHolMap = buildHolidayMapForSite(holidays, empSiteId);
+    const empHolMap = buildHolidayMapForSite(holidays || [], empSiteId);
 
     let fullDays = 0;
     let halfDays = 0;
     let leaveDays = 0;
-    let empSundays = 0;
-    let empHolidays = 0;
-    let totalWorked = 0;
-    let totalOT = 0;
+    let sundayCount = 0;
+    let holidayCount = 0;
+    let totalWorkedMins = 0;
+    let totalOtMins = 0;
 
-    dates.forEach(d => {
-      const log = logByEmpDate.get(`${emp.id}|${d}`);
+    const dailyRows = dates.map(d => {
       const isSun = isSundayDateStr(d);
       const holTitle = empHolMap.get(d) || null;
       const isHol = Boolean(holTitle);
-      if (isSun) empSundays += 1;
-      if (isHol) empHolidays += 1;
+      const isFuture = d > today;
+      if (isSun) sundayCount += 1;
+      if (isHol) holidayCount += 1;
 
-      const dayOccasion = isHol ? `Holiday (${holTitle})` : isSun ? 'Sunday' : getWeekdayName(d);
-      const siteName = log?.locations?.name || emp.locations?.name || 'Unassigned';
+      const dayLabel = isHol ? `Holiday (${holTitle})` : isSun ? 'Sunday' : getWeekdayName(d);
+      const log = logLookup.get(`${emp.id}_${d}`);
+      const siteLabel = log?.locations?.name || emp.locations?.name || 'Unassigned';
 
       if (log) {
         const isSunOrHol = isSun || isHol;
         const worked = log.clock_out ? Math.max(0, log.total_minutes || 0) : 0;
         const ot = log.clock_out ? computeDayOvertimeMinutes(log, isSunOrHol) : 0;
-        totalWorked += worked;
-        totalOT += ot;
+        totalWorkedMins += worked;
+        totalOtMins += ot;
 
-        let dayStatus = log.status || 'Present';
+        let statusVal = 'Present';
+        let kind = 'present';
         if (!isSunOrHol) {
           if (log.clock_out && isHalfDayWorked(log, false)) {
             halfDays += 1;
-            if (!String(dayStatus).includes('Half Day')) dayStatus = 'Half Day';
+            statusVal = 'Half Day';
+            kind = 'half';
           } else {
             fullDays += 1;
+            kind = 'present';
           }
+        } else {
+          statusVal = String(log.status || 'Overtime').replace(/\s*\((?:Added|Updated|Edited|Force-Out|Manual)[^)]*\)/gi, '').trim() || 'Overtime';
+          kind = 'ot';
         }
 
-        sheet2Rows.push([
-          formatDisplayDateDDMMYYYY(d),
-          dayOccasion,
-          emp.emp_code,
-          emp.full_name,
-          getRoleLabel(emp.role),
-          siteName,
-          dayStatus,
-          formatTime12Lower(log.clock_in),
-          log.clock_out ? formatTime12Lower(log.clock_out) : 'Active',
-          formatDurationHHMM(worked),
-          formatDurationHHMM(ot)
-        ]);
-      } else if (isHol) {
-        sheet2Rows.push([formatDisplayDateDDMMYYYY(d), dayOccasion, emp.emp_code, emp.full_name, getRoleLabel(emp.role), siteName, 'Holiday', '-', '-', '00h:00m', '00h:00m']);
-      } else if (isSun) {
-        sheet2Rows.push([formatDisplayDateDDMMYYYY(d), dayOccasion, emp.emp_code, emp.full_name, getRoleLabel(emp.role), siteName, 'Sunday', '-', '-', '00h:00m', '00h:00m']);
-      } else {
-        leaveDays += 1;
-        sheet2Rows.push([formatDisplayDateDDMMYYYY(d), dayOccasion, emp.emp_code, emp.full_name, getRoleLabel(emp.role), siteName, 'Leave', '-', '-', '00h:00m', '00h:00m']);
+        const remarkMatch = String(log.status || '').match(/\((?:Added|Updated|Edited|Force-Out|Manual)[^)]*\)/i);
+        const fullStatus = remarkMatch ? `${statusVal} ${remarkMatch[0]}` : statusVal;
+
+        return {
+          dateStr: formatDisplayDateDDMMYYYY(d),
+          dayLabel,
+          site: siteLabel,
+          status: fullStatus,
+          kind,
+          firstIn: formatTime12Lower(log.clock_in),
+          lastOut: log.clock_out ? formatTime12Lower(log.clock_out) : 'Active',
+          workedStr: formatDurationHHMM(worked),
+          otStr: formatDurationHHMM(ot)
+        };
       }
+
+      if (isHol) {
+        return { dateStr: formatDisplayDateDDMMYYYY(d), dayLabel, site: siteLabel, status: 'Holiday', kind: 'holiday', firstIn: '-', lastOut: '-', workedStr: '00h:00m', otStr: '00h:00m' };
+      }
+      if (isSun) {
+        return { dateStr: formatDisplayDateDDMMYYYY(d), dayLabel, site: siteLabel, status: 'Sunday', kind: 'sunday', firstIn: '-', lastOut: '-', workedStr: '00h:00m', otStr: '00h:00m' };
+      }
+      if (isFuture) {
+        return { dateStr: formatDisplayDateDDMMYYYY(d), dayLabel, site: siteLabel, status: 'Upcoming', kind: 'future', firstIn: '-', lastOut: '-', workedStr: '00h:00m', otStr: '00h:00m' };
+      }
+      leaveDays += 1;
+      return { dateStr: formatDisplayDateDDMMYYYY(d), dayLabel, site: siteLabel, status: 'Leave', kind: 'leave', firstIn: '-', lastOut: '-', workedStr: '00h:00m', otStr: '00h:00m' };
     });
 
     const presentScore = fullDays + halfDays * 0.5;
-    const totalPaidDays = presentScore + empHolidays + empSundays;
-    sheet1Rows.push([
-      emp.emp_code,
-      emp.full_name,
-      getRoleLabel(emp.role),
-      emp.locations?.name || 'Unassigned',
+    const totalPaidDays = presentScore + holidayCount + sundayCount;
+
+    return {
+      emp,
+      siteName: emp.locations?.name || 'Unassigned',
       presentScore,
-      halfDays,
-      empHolidays,
-      empSundays,
+      holidayCount,
+      sundayCount,
       totalPaidDays,
       leaveDays,
-      formatDurationHHMM(totalWorked),
-      formatDurationHHMM(totalOT)
-    ]);
+      totalWorkedStr: formatDurationHHMM(totalWorkedMins),
+      totalOtStr: formatDurationHHMM(totalOtMins),
+      dailyRows
+    };
   });
 
-  return { sheet1Rows, sheet2Rows };
+  return { startDate, endDate, sites: sites || [], staffReports };
 }
 
-function styleAdminSummarySheet(ws, rowCount) {
+function buildStaffSheetRows(report, startDate, endDate) {
+  return [
+    [`KS ELECTRO SOLUTIONS — ${report.emp.full_name.toUpperCase()} (${report.emp.emp_code})`],
+    [`Role: ${getRoleLabel(report.emp.role)}`, `Site: ${report.siteName}`, `Period: ${formatDisplayDateDDMMYYYY(startDate)} to ${formatDisplayDateDDMMYYYY(endDate)}`],
+    [],
+    ['Date', 'Day / Occasion', 'Site', 'Status', 'Clock In', 'Clock Out', 'Worked', 'Overtime'],
+    ...report.dailyRows.map(r => [r.dateStr, r.dayLabel, r.site, r.status, r.firstIn, r.lastOut, r.workedStr, r.otStr]),
+    [],
+    ['Summary Metric', 'Value', 'Notes'],
+    ['Present Days', report.presentScore, 'Full = 1.0, Half Day = 0.5'],
+    ['Holidays', report.holidayCount, 'Applicable site/all-site holidays'],
+    ['Sundays', report.sundayCount, 'Sundays in selected range'],
+    ['Total Paid Days', report.totalPaidDays, 'Present Days + Holidays + Sundays'],
+    ['Leave Days', report.leaveDays, 'Unpunched past/current working days'],
+    ['Total Worked', report.totalWorkedStr, 'Cumulative worked duration'],
+    ['Total OT', report.totalOtStr, 'Cumulative overtime duration']
+  ];
+}
+
+function styleStaffSheet(ws, totalRows) {
   ws['!merges'] = [
-    { s: { r: 0, c: 0 }, e: { r: 0, c: 11 } },
-    { s: { r: 1, c: 0 }, e: { r: 1, c: 2 } },
-    { s: { r: 1, c: 3 }, e: { r: 1, c: 5 } },
-    { s: { r: 1, c: 6 }, e: { r: 1, c: 11 } }
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 7 } },
+    { s: { r: 1, c: 2 }, e: { r: 1, c: 7 } }
   ];
   ws['!cols'] = [
-    { wch: 13 },
+    { wch: 14 },
     { wch: 24 },
-    { wch: 18 },
     { wch: 22 },
-    { wch: 14 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 16 },
-    { wch: 13 },
-    { wch: 15 },
-    { wch: 15 }
-  ];
-  ws['!rows'] = [{ hpt: 28 }, { hpt: 20 }, { hpt: 10 }, { hpt: 24 }];
-
-  for (let c = 0; c < 12; c++) {
-    applyExcelCellStyle(ws, 0, c, {
-      font: { bold: true, sz: 13, color: { rgb: 'FFFFFF' } },
-      fill: EXCEL_STYLES.bannerFill,
-      alignment: { horizontal: 'left', vertical: 'center' },
-      border: EXCEL_STYLES.headerBorder
-    });
-    applyExcelCellStyle(ws, 1, c, {
-      font: { bold: true, sz: 10, color: { rgb: '0F172A' } },
-      fill: { fgColor: { rgb: 'E2E8F0' } },
-      alignment: { horizontal: 'left', vertical: 'center' },
-      border: EXCEL_STYLES.thinBorder
-    });
-    applyExcelCellStyle(ws, 3, c, {
-      font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
-      fill: EXCEL_STYLES.headerFill,
-      alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
-      border: EXCEL_STYLES.headerBorder
-    });
-  }
-
-  for (let r = 4; r < rowCount; r++) {
-    const baseFill = r % 2 === 1 ? EXCEL_STYLES.zebraFill : EXCEL_STYLES.whiteFill;
-    for (let c = 0; c < 12; c++) {
-      const isPaidCol = c === 8;
-      const isLeaveCol = c === 9 && Number(ws[XLSX.utils.encode_cell({ r, c })]?.v || 0) > 0;
-      applyExcelCellStyle(ws, r, c, {
-        font: {
-          bold: isPaidCol || c === 0 || c === 1,
-          sz: 10,
-          color: { rgb: isPaidCol ? '14532D' : isLeaveCol ? '9F1239' : '0F172A' }
-        },
-        fill: isPaidCol ? EXCEL_STYLES.paidFill : isLeaveCol ? EXCEL_STYLES.absentFill : baseFill,
-        alignment: { horizontal: c >= 1 && c <= 3 ? 'left' : 'center', vertical: 'center' },
-        border: EXCEL_STYLES.thinBorder
-      });
-    }
-  }
-}
-
-function styleAdminDailySheet(ws, rowCount) {
-  ws['!merges'] = [
-    { s: { r: 0, c: 0 }, e: { r: 0, c: 10 } },
-    { s: { r: 1, c: 0 }, e: { r: 1, c: 2 } },
-    { s: { r: 1, c: 3 }, e: { r: 1, c: 10 } }
-  ];
-  ws['!cols'] = [
-    { wch: 14 },
-    { wch: 22 },
-    { wch: 12 },
-    { wch: 22 },
-    { wch: 17 },
-    { wch: 20 },
-    { wch: 26 },
+    { wch: 28 },
     { wch: 13 },
     { wch: 13 },
     { wch: 13 },
     { wch: 13 }
   ];
-  ws['!rows'] = [{ hpt: 28 }, { hpt: 20 }, { hpt: 10 }, { hpt: 24 }];
+  ws['!rows'] = [{ hpt: 26 }, { hpt: 20 }, { hpt: 10 }, { hpt: 22 }];
 
-  for (let c = 0; c < 11; c++) {
+  for (let c = 0; c < 8; c++) {
     applyExcelCellStyle(ws, 0, c, {
-      font: { bold: true, sz: 13, color: { rgb: 'FFFFFF' } },
+      font: { bold: true, sz: 12, color: { rgb: 'FFFFFF' } },
       fill: EXCEL_STYLES.bannerFill,
       alignment: { horizontal: 'left', vertical: 'center' },
       border: EXCEL_STYLES.headerBorder
@@ -3940,30 +3897,128 @@ function styleAdminDailySheet(ws, rowCount) {
     });
   }
 
-  for (let r = 4; r < rowCount; r++) {
-    const statusVal = String(ws[XLSX.utils.encode_cell({ r, c: 6 })]?.v || '');
-    let rowFill = r % 2 === 1 ? EXCEL_STYLES.zebraFill : EXCEL_STYLES.whiteFill;
-    let statusColor = '0F172A';
-    if (statusVal === 'Leave') {
-      rowFill = EXCEL_STYLES.absentFill;
-      statusColor = '9F1239';
-    } else if (statusVal === 'Holiday') {
-      rowFill = EXCEL_STYLES.holidayFill;
-      statusColor = '92400E';
-    } else if (statusVal === 'Sunday') {
-      rowFill = EXCEL_STYLES.sundayFill;
-      statusColor = '334155';
-    }
+  for (let r = 4; r < totalRows; r++) {
+    const label = String(ws[XLSX.utils.encode_cell({ r, c: 0 })]?.v || '');
+    const statusVal = String(ws[XLSX.utils.encode_cell({ r, c: 3 })]?.v || '');
+    const isSummaryHdr = label === 'Summary Metric';
+    const isPaidRow = label === 'Total Paid Days';
+    const isSummaryRow = ['Present Days', 'Holidays', 'Sundays', 'Total Paid Days', 'Leave Days', 'Total Worked', 'Total OT'].includes(label);
 
+    for (let c = 0; c < 8; c++) {
+      let fill = r % 2 === 1 ? EXCEL_STYLES.zebraFill : EXCEL_STYLES.whiteFill;
+      let bold = isPaidRow || c === 0;
+      let color = '0F172A';
+
+      if (isSummaryHdr) {
+        fill = EXCEL_STYLES.subHeaderFill;
+        bold = true;
+        color = 'FFFFFF';
+      } else if (isPaidRow) {
+        fill = EXCEL_STYLES.paidFill;
+        color = '14532D';
+      } else if (isSummaryRow) {
+        fill = EXCEL_STYLES.summaryFill;
+      } else if (statusVal.startsWith('Holiday')) {
+        fill = EXCEL_STYLES.holidayFill;
+        if (c === 3) {
+          bold = true;
+          color = '92400E';
+        }
+      } else if (statusVal === 'Leave') {
+        fill = EXCEL_STYLES.absentFill;
+        if (c === 3) {
+          bold = true;
+          color = '9F1239';
+        }
+      } else if (statusVal === 'Sunday') {
+        fill = EXCEL_STYLES.sundayFill;
+      }
+
+      applyExcelCellStyle(ws, r, c, {
+        font: { bold, sz: 10, color: { rgb: color } },
+        fill,
+        alignment: { horizontal: c === 1 || c === 2 || c === 3 ? 'left' : 'center', vertical: 'center' },
+        border: isSummaryRow || isSummaryHdr ? EXCEL_STYLES.summaryBorder : EXCEL_STYLES.thinBorder
+      });
+    }
+  }
+}
+
+function buildSummarySheetRows(reports, startDate, endDate) {
+  return [
+    ['KS ELECTRO SOLUTIONS — CONSOLIDATED ATTENDANCE & OVERTIME SUMMARY'],
+    [`Period: ${formatDisplayDateDDMMYYYY(startDate)} to ${formatDisplayDateDDMMYYYY(endDate)}`, `Total Staff: ${reports.length}`],
+    [],
+    ['Code', 'Name', 'Role', 'Site', 'Present Days', 'Holidays', 'Sundays', 'Total Paid Days', 'Leave Days', 'Total Worked', 'Total OT'],
+    ...reports.map(r => [
+      r.emp.emp_code,
+      r.emp.full_name,
+      getRoleLabel(r.emp.role),
+      r.siteName,
+      r.presentScore,
+      r.holidayCount,
+      r.sundayCount,
+      r.totalPaidDays,
+      r.leaveDays,
+      r.totalWorkedStr,
+      r.totalOtStr
+    ])
+  ];
+}
+
+function styleSummarySheet(ws, totalRows) {
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 10 } },
+    { s: { r: 1, c: 2 }, e: { r: 1, c: 10 } }
+  ];
+  ws['!cols'] = [
+    { wch: 11 },
+    { wch: 24 },
+    { wch: 18 },
+    { wch: 22 },
+    { wch: 13 },
+    { wch: 11 },
+    { wch: 11 },
+    { wch: 15 },
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 14 }
+  ];
+  ws['!rows'] = [{ hpt: 26 }, { hpt: 20 }, { hpt: 10 }, { hpt: 22 }];
+
+  for (let c = 0; c < 11; c++) {
+    applyExcelCellStyle(ws, 0, c, {
+      font: { bold: true, sz: 12, color: { rgb: 'FFFFFF' } },
+      fill: EXCEL_STYLES.bannerFill,
+      alignment: { horizontal: 'left', vertical: 'center' },
+      border: EXCEL_STYLES.headerBorder
+    });
+    applyExcelCellStyle(ws, 1, c, {
+      font: { bold: true, sz: 10, color: { rgb: '0F172A' } },
+      fill: { fgColor: { rgb: 'E2E8F0' } },
+      alignment: { horizontal: 'left', vertical: 'center' },
+      border: EXCEL_STYLES.thinBorder
+    });
+    applyExcelCellStyle(ws, 3, c, {
+      font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
+      fill: EXCEL_STYLES.headerFill,
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: EXCEL_STYLES.headerBorder
+    });
+  }
+
+  for (let r = 4; r < totalRows; r++) {
     for (let c = 0; c < 11; c++) {
+      const isPaidCol = c === 7;
+      const fill = isPaidCol ? EXCEL_STYLES.paidFill : r % 2 === 1 ? EXCEL_STYLES.zebraFill : EXCEL_STYLES.whiteFill;
       applyExcelCellStyle(ws, r, c, {
         font: {
-          bold: c === 0 || c === 6,
+          bold: isPaidCol || c === 0 || c === 1,
           sz: 10,
-          color: { rgb: c === 6 ? statusColor : '0F172A' }
+          color: { rgb: isPaidCol ? '14532D' : '0F172A' }
         },
-        fill: rowFill,
-        alignment: { horizontal: [1, 3, 4, 5, 6].includes(c) ? 'left' : 'center', vertical: 'center' },
+        fill,
+        alignment: { horizontal: c === 1 || c === 2 || c === 3 ? 'left' : 'center', vertical: 'center' },
         border: EXCEL_STYLES.thinBorder
       });
     }
@@ -3971,49 +4026,88 @@ function styleAdminDailySheet(ws, rowCount) {
 }
 
 async function exportSiteWorkbook() {
-  if (typeof XLSX === 'undefined') return alert('Excel library failed to load.');
-  const data = await fetchReportRangeData();
-  if (!data) return;
+  if (typeof XLSX === 'undefined') return alert('Excel library unavailable.');
+  const today = getISTDateString();
+  const startDate = document.getElementById('uiExportFrom')?.value || `${today.slice(0, 7)}-01`;
+  const endDate = document.getElementById('uiExportTo')?.value || today;
+  if (startDate > endDate) return alert('From Date cannot be after To Date.');
 
-  const { sheet1Rows, sheet2Rows } = buildAdminReportDataset(data);
+  const { staffReports } = await fetchRangeReportData(startDate, endDate);
   const wb = XLSX.utils.book_new();
-  const wsSummary = XLSX.utils.aoa_to_sheet(sheet1Rows);
-  const wsDaily = XLSX.utils.aoa_to_sheet(sheet2Rows);
+  const usedNames = new Set();
 
-  styleAdminSummarySheet(wsSummary, sheet1Rows.length);
-  styleAdminDailySheet(wsDaily, sheet2Rows.length);
+  function addStyledSheet(rows, desiredName, styler) {
+    let base = sanitizeSheetName(desiredName, 'Sheet');
+    let candidate = base;
+    let idx = 2;
+    while (usedNames.has(candidate.toLowerCase())) {
+      const suffix = ` (${idx})`;
+      candidate = `${base.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
+      idx += 1;
+    }
+    usedNames.add(candidate.toLowerCase());
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    if (typeof styler === 'function') styler(ws, rows.length);
+    XLSX.utils.book_append_sheet(wb, ws, candidate);
+  }
 
-  XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
-  XLSX.utils.book_append_sheet(wb, wsDaily, 'Daily Logs');
-  XLSX.writeFile(wb, `KS_Electro_Attendance_${data.startDate}_to_${data.endDate}.xlsx`);
+  const summaryRows = buildSummarySheetRows(staffReports, startDate, endDate);
+  addStyledSheet(summaryRows, 'All Staff Summary', styleSummarySheet);
+
+  staffReports.forEach(rep => {
+    const rows = buildStaffSheetRows(rep, startDate, endDate);
+    addStyledSheet(rows, `${rep.emp.emp_code} ${rep.emp.full_name}`, styleStaffSheet);
+  });
+
+  XLSX.writeFile(wb, `KS_Attendance_${startDate}_to_${endDate}.xlsx`);
 }
 
 async function exportCSV() {
-  const data = await fetchReportRangeData();
-  if (!data) return;
+  const today = getISTDateString();
+  const startDate = document.getElementById('uiExportFrom')?.value || `${today.slice(0, 7)}-01`;
+  const endDate = document.getElementById('uiExportTo')?.value || today;
+  if (startDate > endDate) return alert('From Date cannot be after To Date.');
 
-  const { sheet1Rows, sheet2Rows } = buildAdminReportDataset(data);
-  const combinedRows = [
-    ...sheet1Rows,
+  const { staffReports } = await fetchRangeReportData(startDate, endDate);
+  const csvRows = [
+    ['KS ELECTRO SOLUTIONS — ATTENDANCE & OVERTIME EXPORT'],
+    [`Period: ${formatDisplayDateDDMMYYYY(startDate)} to ${formatDisplayDateDDMMYYYY(endDate)}`],
     [],
-    [],
-    ...sheet2Rows
+    ['Code', 'Name', 'Role', 'Site', 'Date', 'Day / Occasion', 'Status', 'Clock In', 'Clock Out', 'Worked', 'Overtime', 'Present Days', 'Holidays', 'Sundays', 'Total Paid Days', 'Leave Days', 'Total Worked', 'Total OT']
   ];
 
-  const csvContent =
-    '\uFEFF' +
-    combinedRows
-      .map(row =>
-        row
-          .map(cell => `"${String(cell ?? '').replace(/"/g, '""')}"`)
-          .join(',')
-      )
-      .join('\r\n');
+  staffReports.forEach(rep => {
+    rep.dailyRows.forEach(d => {
+      csvRows.push([
+        rep.emp.emp_code,
+        rep.emp.full_name,
+        getRoleLabel(rep.emp.role),
+        d.site,
+        d.dateStr,
+        d.dayLabel,
+        d.status,
+        d.firstIn,
+        d.lastOut,
+        d.workedStr,
+        d.otStr,
+        rep.presentScore,
+        rep.holidayCount,
+        rep.sundayCount,
+        rep.totalPaidDays,
+        rep.leaveDays,
+        rep.totalWorkedStr,
+        rep.totalOtStr
+      ]);
+    });
+  });
 
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const csvContent =
+    'data:text/csv;charset=utf-8,' +
+    csvRows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+
   const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.download = `KS_Electro_Attendance_${data.startDate}_to_${data.endDate}.csv`;
+  link.setAttribute('href', encodeURI(csvContent));
+  link.setAttribute('download', `KS_Attendance_${startDate}_to_${endDate}.csv`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
