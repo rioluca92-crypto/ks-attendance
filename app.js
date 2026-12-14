@@ -89,6 +89,74 @@ let supMap = null;
 let supUserMarker = null;
 let supSiteCircle = null;
 
+// === CUSTOM CONFIRMATION MODAL ===
+let pendingConfirmResolver = null;
+
+function escapeConfirmHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function resolveConfirmModal(approved) {
+  const modal = document.getElementById('uiConfirmModal');
+  if (modal) modal.classList.add('hidden');
+  const resolver = pendingConfirmResolver;
+  pendingConfirmResolver = null;
+  if (typeof resolver === 'function') resolver(Boolean(approved));
+}
+
+function requestConfirmModal({
+  badge = 'Confirm Action',
+  title = 'Confirm Changes',
+  confirmText = 'Confirm',
+  cancelText = 'Cancel',
+  accent = 'cyan',
+  rows = []
+}) {
+  const modal = document.getElementById('uiConfirmModal');
+  const badgeEl = document.getElementById('uiConfirmBadge');
+  const titleEl = document.getElementById('uiConfirmTitle');
+  const detailsEl = document.getElementById('uiConfirmDetails');
+  const okBtn = document.getElementById('uiConfirmOkBtn');
+  const cancelBtn = document.getElementById('uiConfirmCancelBtn');
+
+  if (!modal || !titleEl || !detailsEl || !okBtn) {
+    const summary = rows.map(r => `${r.label}: ${r.value}`).join('\n');
+    return Promise.resolve(confirm(`${title}\n\n${summary}`));
+  }
+
+  if (badgeEl) badgeEl.innerText = badge;
+  titleEl.innerText = title;
+  okBtn.innerText = confirmText;
+  if (cancelBtn) cancelBtn.innerText = cancelText;
+
+  const accentClasses = {
+    emerald: 'bg-emerald-500 hover:bg-emerald-400 text-slate-950',
+    amber: 'bg-amber-400 hover:bg-amber-300 text-slate-950',
+    cyan: 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
+  };
+  okBtn.className = `font-extrabold px-4 py-2 rounded-xl text-xs ${accentClasses[accent] || accentClasses.cyan}`;
+
+  detailsEl.innerHTML = rows
+    .map(
+      r => `
+      <div class="flex items-start justify-between gap-3">
+        <span class="text-slate-400 shrink-0">${escapeConfirmHtml(r.label)}</span>
+        <span class="font-semibold text-white text-right break-words">${escapeConfirmHtml(r.value)}</span>
+      </div>`
+    )
+    .join('');
+
+  modal.classList.remove('hidden');
+
+  return new Promise(resolve => {
+    pendingConfirmResolver = resolve;
+  });
+}
+
 // === AUTOMATIC 180-DAY SELFIE CLEANUP ===
 async function autoCleanOldSelfies(days = 180) {
   const lastRunKey = 'ks_last_selfie_cleanup';
@@ -724,7 +792,6 @@ async function initApp() {
   document.getElementById('uiLogoutBtn').classList.remove('hidden');
   updateOfflineQueueBadge();
 
-  // Render immediately from cached user so UI never hangs on slow mobile data
   if (isAdminRole(currentUser.role)) {
     document.getElementById('uiAdminScreen').classList.remove('hidden');
     loadAdminDashboard();
@@ -740,7 +807,6 @@ async function initApp() {
     loadEmployeeDashboard();
   }
 
-  // Refresh user/site & run background sync without blocking the initial view
   if (navigator.onLine && currentUser?.id) {
     try {
       const { data: freshUser, error, status } = await db
@@ -2543,21 +2609,31 @@ async function loadAdminLogsForDate(targetDate = null) {
 
 async function addAttendanceEntry() {
   const msgEl = document.getElementById('uiAddLogMsg');
-  const employeeId = document.getElementById('uiAddLogCrew')?.value;
+  const crewSelect = document.getElementById('uiAddLogCrew');
+  const employeeId = crewSelect?.value;
+  const crewLabel = crewSelect?.options?.[crewSelect.selectedIndex]?.text || 'Selected Crew';
   const workDate = document.getElementById('uiAddLogDate')?.value || adminSelectedLogDate || getISTDateString();
-  const inHHMM = document.getElementById('uiAddLogIn')?.value?.trim();
+  const inHHMM = document.getElementById('uiAddLogIn')?.value?.trim() || '';
   const outHHMM = document.getElementById('uiAddLogOut')?.value?.trim() || '';
   const rawStatus = document.getElementById('uiAddLogStatus')?.value || 'Present';
   const remark = document.getElementById('uiAddLogRemark')?.value?.trim() || '';
 
-  if (!employeeId || !workDate || !isValid24HourHHMM(inHHMM)) {
+  if (!employeeId || !workDate) {
     msgEl.className = 'text-xs text-rose-400';
-    msgEl.innerText = 'Check crew, date, and 24h In time.';
+    msgEl.innerText = 'Select crew member and date.';
     return;
   }
+
+  // Do not add or update if In time is empty or invalid
+  if (!inHHMM || !isValid24HourHHMM(inHHMM)) {
+    msgEl.className = 'text-xs text-rose-400';
+    msgEl.innerText = 'Time is empty or invalid (24h HH:MM required). Entry not saved.';
+    return;
+  }
+
   if (outHHMM && !isValid24HourHHMM(outHHMM)) {
     msgEl.className = 'text-xs text-rose-400';
-    msgEl.innerText = 'Invalid 24h Out time.';
+    msgEl.innerText = 'Invalid 24h Out time (HH:MM).';
     return;
   }
 
@@ -2602,6 +2678,27 @@ async function addAttendanceEntry() {
       finalMins = Math.round(diff / 60000);
     }
 
+    const confirmedUpdate = await requestConfirmModal({
+      badge: 'Attendance Entry • Update',
+      title: 'Confirm Entry Update',
+      confirmText: 'Update Entry',
+      accent: 'amber',
+      rows: [
+        { label: 'Crew', value: crewLabel },
+        { label: 'Date', value: formatDisplayDateDDMMYYYY(workDate) },
+        { label: 'Clock In', value: inHHMM },
+        { label: 'Clock Out', value: outHHMM || (existing.clock_out ? extractIST_HHMM(existing.clock_out) : 'None') },
+        { label: 'Status', value: statusWithHalf },
+        { label: 'Remark', value: remark || 'Attendance updated by Admin' }
+      ]
+    });
+
+    if (!confirmedUpdate) {
+      msgEl.className = 'text-xs text-amber-400';
+      msgEl.innerText = 'Update cancelled.';
+      return;
+    }
+
     const updatedStatus = formatStatusWithRemark(
       statusWithHalf,
       `Updated by ${currentUser.emp_code}`,
@@ -2630,6 +2727,27 @@ async function addAttendanceEntry() {
     msgEl.className = 'text-xs text-cyan-300 font-semibold';
     msgEl.innerText = `Existing entry for ${formatDisplayDateDDMMYYYY(workDate)} updated with remark.`;
     await loadAdminLogsForDate(workDate);
+    return;
+  }
+
+  const confirmedAdd = await requestConfirmModal({
+    badge: 'Attendance Entry • New',
+    title: 'Confirm New Entry',
+    confirmText: 'Add Entry',
+    accent: 'emerald',
+    rows: [
+      { label: 'Crew', value: crewLabel },
+      { label: 'Date', value: formatDisplayDateDDMMYYYY(workDate) },
+      { label: 'Clock In', value: inHHMM },
+      { label: 'Clock Out', value: outHHMM || 'None' },
+      { label: 'Status', value: statusWithHalf },
+      { label: 'Remark', value: remark || 'None' }
+    ]
+  });
+
+  if (!confirmedAdd) {
+    msgEl.className = 'text-xs text-amber-400';
+    msgEl.innerText = 'Add entry cancelled.';
     return;
   }
 
@@ -3036,14 +3154,32 @@ function closeEditEmpModal() {
 
 async function saveEditedEmployee() {
   const id = document.getElementById('uiEditEmpId')?.value;
+  const codeLabel = document.getElementById('uiEditEmpCodeLabel')?.innerText || '';
   const fullName = document.getElementById('uiEditEmpName')?.value.trim() || '';
   const pinCode = document.getElementById('uiEditEmpPin')?.value.trim() || '';
   const role = normalizeRoleKey(document.getElementById('uiEditEmpRole')?.value);
-  const nextLoc = document.getElementById('uiEditEmpSite')?.value || null;
+  const siteSelect = document.getElementById('uiEditEmpSite');
+  const nextLoc = siteSelect?.value || null;
+  const siteLabel = siteSelect?.options?.[siteSelect.selectedIndex]?.text || 'Unassigned';
 
   if (!id || !fullName || !/^\d{4,6}$/.test(pinCode)) {
     return alert('Enter a valid name and 4 to 6 digit PIN.');
   }
+
+  const confirmed = await requestConfirmModal({
+    badge: 'Crew Edit',
+    title: 'Confirm Crew Changes',
+    confirmText: 'Save Changes',
+    accent: 'cyan',
+    rows: [
+      { label: 'Staff', value: codeLabel ? `${fullName} (${codeLabel.replace(/^Staff Code:\s*/i, '')})` : fullName },
+      { label: 'Role', value: getRoleLabel(role) },
+      { label: 'Assigned Site', value: siteLabel },
+      { label: 'PIN', value: '•••• (Updated)' }
+    ]
+  });
+
+  if (!confirmed) return;
 
   const { error } = await db
     .from('employees')
