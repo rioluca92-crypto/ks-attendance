@@ -642,7 +642,7 @@
             <input id="uiAddLogIn" type="time" value="09:00" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
             <input id="uiAddLogOut" type="time" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
           </div>
-          <input id="uiAddLogRemark" type="text" placeholder="Reason / Remark (visible to employee)" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+          <input id="uiAddLogRemark" type="text" placeholder="Reason / Remark (Admin internal)" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
           <div class="grid grid-cols-2 gap-2">
             <select id="uiAddLogStatus" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
               <option value="Present">Present</option>
@@ -861,6 +861,56 @@
       <div class="w-full aspect-square bg-slate-950 rounded-xl overflow-hidden border border-slate-800">
         <img id="uiSelfieModalImg" src="" alt="Selfie preview" class="w-full h-full object-contain" />
       </div>
+    </div>
+  </div>
+
+  <!-- EDIT ATTENDANCE LOG MODAL -->
+  <div id="uiEditLogModal" class="hidden fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl p-4 space-y-3">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+        <div>
+          <h3 class="text-sm font-bold text-white">Edit Attendance Entry</h3>
+          <p id="uiEditLogMeta" class="text-[11px] text-cyan-400"></p>
+        </div>
+        <button type="button" onclick="closeEditLogModal()" class="text-xs font-semibold bg-slate-800 text-slate-200 px-2.5 py-1 rounded-lg">
+          Close ✕
+        </button>
+      </div>
+
+      <input id="uiEditLogId" type="hidden" />
+      <input id="uiEditLogWorkDate" type="hidden" />
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Clock In (24h HH:MM)</label>
+          <input id="uiEditLogIn" type="time" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Clock Out (24h HH:MM)</label>
+          <input id="uiEditLogOut" type="time" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+        </div>
+      </div>
+
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1">Base Status</label>
+        <select id="uiEditLogStatus" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white">
+          <option value="Present">Present</option>
+          <option value="Late">Late</option>
+          <option value="Half Day">Half Day</option>
+          <option value="Overtime">Overtime (Sunday/Holiday)</option>
+        </select>
+      </div>
+
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1">Admin Remark (Hidden in Employee View)</label>
+        <input id="uiEditLogRemark" type="text" placeholder="Optional internal remark" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white" />
+      </div>
+
+      <p id="uiEditLogError" class="text-xs text-rose-400 min-h-[1rem]"></p>
+
+      <button type="button" onclick="saveEditedClockEntry()" class="w-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold py-2.5 rounded-xl text-xs">
+        Save Attendance Changes
+      </button>
     </div>
   </div>
 
