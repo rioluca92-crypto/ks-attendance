@@ -85,6 +85,22 @@
       <button type="button" onclick="clearGlobalError()" class="shrink-0 text-rose-300 hover:text-white font-bold px-1.5 py-0.5">✕</button>
     </div>
 
+    <!-- LOCATION OFF PROMPT BANNER -->
+    <div id="uiLocationOffBanner" class="hidden mb-3 bg-amber-950/95 border border-amber-400/50 text-amber-100 rounded-2xl px-3.5 py-3 text-xs shadow-xl space-y-2.5">
+      <div class="flex items-start justify-between gap-2.5">
+        <div class="min-w-0">
+          <p class="font-extrabold text-amber-300 uppercase tracking-wider text-[10px]">📍 Location / GPS Is Off</p>
+          <p id="uiLocationOffText" class="mt-0.5 text-[11px] text-amber-100/90 leading-snug">
+            Turn on device Location (GPS) and allow permission to verify your site geofence and enable Clock In / Out.
+          </p>
+        </div>
+        <button id="uiLocationOnBtn" type="button" onclick="requestEnableLocation()" class="shrink-0 bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold px-3 py-2 rounded-xl text-[11px] shadow">
+          Turn On Location
+        </button>
+      </div>
+      <p id="uiLocationOffHint" class="hidden text-[10px] text-amber-300/90 bg-slate-950/60 border border-amber-500/25 rounded-lg px-2.5 py-1.5 leading-relaxed"></p>
+    </div>
+
     <!-- LOGIN SCREEN -->
     <section id="uiLoginScreen" class="my-auto bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
       <div class="flex flex-col items-center text-center pb-5 mb-5 border-b border-slate-800">
@@ -147,9 +163,14 @@
             <p id="uiEmpSiteTitle" class="text-sm font-bold text-white truncate">Loading Site...</p>
             <p id="uiEmpZoneDetail" class="text-[11px] text-slate-400 truncate">Verifying location...</p>
           </div>
-          <button type="button" onclick="toggleEmpPanel('uiEmpProfilePanel')" class="shrink-0 text-xs font-bold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 rounded-xl">
-            Profile
-          </button>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button id="uiEmpLocationOnBtn" type="button" onclick="requestEnableLocation()" class="hidden text-xs font-extrabold text-slate-950 bg-amber-400 hover:bg-amber-300 px-2.5 py-1.5 rounded-xl">
+              Location On
+            </button>
+            <button type="button" onclick="toggleEmpPanel('uiEmpProfilePanel')" class="text-xs font-bold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 rounded-xl">
+              Profile
+            </button>
+          </div>
         </div>
       </div>
 
@@ -337,9 +358,14 @@
               <h2 class="text-sm font-extrabold text-white">My Clock In / Out</h2>
               <p id="uiSupGeoDetail" class="text-[11px] text-slate-400 mt-0.5">Checking GPS...</p>
             </div>
-            <button type="button" onclick="refreshSupervisorGPS()" class="text-xs font-bold text-cyan-400 bg-cyan-500/10 border border-cyan-400/30 px-2.5 py-1 rounded-lg">
-              Refresh GPS
-            </button>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button id="uiSupLocationOnBtn" type="button" onclick="requestEnableLocation()" class="hidden text-xs font-extrabold text-slate-950 bg-amber-400 hover:bg-amber-300 px-2.5 py-1 rounded-lg">
+                Location On
+              </button>
+              <button type="button" onclick="refreshSupervisorGPS()" class="text-xs font-bold text-cyan-400 bg-cyan-500/10 border border-cyan-400/30 px-2.5 py-1 rounded-lg">
+                Refresh GPS
+              </button>
+            </div>
           </div>
 
           <div class="w-full h-44 rounded-xl overflow-hidden border border-slate-800 bg-slate-950 relative z-0">
@@ -799,6 +825,25 @@
       </div>
     </section>
 
+  </div>
+
+  <!-- CUSTOM CONFIRMATION MODAL -->
+  <div id="uiConfirmModal" class="hidden fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+    <div class="w-full max-w-sm bg-slate-900 border border-slate-700 rounded-2xl p-4 space-y-3 shadow-2xl">
+      <div>
+        <p id="uiConfirmBadge" class="text-[10px] font-extrabold uppercase tracking-wider text-cyan-400">Confirm Action</p>
+        <h3 id="uiConfirmTitle" class="text-sm font-extrabold text-white mt-0.5">Confirm Changes</h3>
+      </div>
+      <div id="uiConfirmDetails" class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-1.5 text-xs"></div>
+      <div class="flex items-center justify-end gap-2 pt-1">
+        <button id="uiConfirmCancelBtn" type="button" onclick="resolveConfirmModal(false)" class="bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold px-3.5 py-2 rounded-xl text-xs">
+          Cancel
+        </button>
+        <button id="uiConfirmOkBtn" type="button" onclick="resolveConfirmModal(true)" class="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold px-4 py-2 rounded-xl text-xs">
+          Confirm
+        </button>
+      </div>
+    </div>
   </div>
 
   <!-- SELFIE PREVIEW MODAL -->

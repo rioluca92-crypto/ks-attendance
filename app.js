@@ -793,6 +793,7 @@ async function initApp() {
   updateOfflineQueueBadge();
 
   if (isAdminRole(currentUser.role)) {
+    hideLocationOffPrompt();
     document.getElementById('uiAdminScreen').classList.remove('hidden');
     loadAdminDashboard();
   } else if (isSupervisorRole(currentUser.role)) {
@@ -836,7 +837,143 @@ async function initApp() {
   }
 }
 
-// === GPS, GEOFENCE & MAPS ===
+// === GPS, LOCATION-ON PROMPT, GEOFENCE & MAPS ===
+let locationPermissionWatcherBound = false;
+
+function showLocationOffPrompt(reasonText = '', hintText = '') {
+  if (!currentUser || isAdminRole(currentUser.role)) return;
+
+  const banner = document.getElementById('uiLocationOffBanner');
+  const textEl = document.getElementById('uiLocationOffText');
+  const hintEl = document.getElementById('uiLocationOffHint');
+  const empBtn = document.getElementById('uiEmpLocationOnBtn');
+  const supBtn = document.getElementById('uiSupLocationOnBtn');
+
+  if (textEl) {
+    textEl.innerText =
+      reasonText ||
+      'Device Location (GPS) is turned off or blocked. Tap "Turn On Location" to enable GPS and verify your site geofence.';
+  }
+
+  if (hintEl) {
+    if (hintText) {
+      hintEl.innerText = hintText;
+      hintEl.classList.remove('hidden');
+    } else {
+      hintEl.innerText = '';
+      hintEl.classList.add('hidden');
+    }
+  }
+
+  banner?.classList.remove('hidden');
+  empBtn?.classList.remove('hidden');
+  supBtn?.classList.remove('hidden');
+
+  const empZoneBadge = document.getElementById('uiEmpZoneBadge');
+  if (empZoneBadge) {
+    empZoneBadge.className = 'text-[10px] font-extrabold uppercase tracking-wider text-amber-400';
+    empZoneBadge.innerText = 'LOCATION OFF';
+  }
+
+  const supZoneBadge = document.getElementById('uiSupZoneBadge');
+  if (supZoneBadge) {
+    supZoneBadge.className = 'text-[10px] font-extrabold uppercase tracking-wider text-amber-400';
+    supZoneBadge.innerText = 'LOCATION OFF';
+  }
+}
+
+function hideLocationOffPrompt() {
+  document.getElementById('uiLocationOffBanner')?.classList.add('hidden');
+  document.getElementById('uiLocationOffHint')?.classList.add('hidden');
+  document.getElementById('uiEmpLocationOnBtn')?.classList.add('hidden');
+  document.getElementById('uiSupLocationOnBtn')?.classList.add('hidden');
+}
+
+function bindLocationPermissionWatcher() {
+  if (locationPermissionWatcherBound || !navigator.permissions?.query) return;
+  locationPermissionWatcherBound = true;
+  navigator.permissions
+    .query({ name: 'geolocation' })
+    .then(permStatus => {
+      permStatus.onchange = () => {
+        if (permStatus.state === 'granted') {
+          hideLocationOffPrompt();
+          refreshGPS();
+        } else if (permStatus.state === 'denied') {
+          showLocationOffPrompt(
+            'Location permission is blocked in browser/app settings.',
+            'Open Browser Site Settings → Permissions → Location → Allow, then tap "Turn On Location".'
+          );
+        }
+      };
+    })
+    .catch(() => {});
+}
+
+function requestEnableLocation() {
+  bindLocationPermissionWatcher();
+
+  if (!navigator.geolocation) {
+    showLocationOffPrompt(
+      'This browser or device does not support GPS location.',
+      'Open this portal in Chrome, Edge, or Safari with device Location enabled.'
+    );
+    return;
+  }
+
+  const btnIds = ['uiLocationOnBtn', 'uiEmpLocationOnBtn', 'uiSupLocationOnBtn'];
+  btnIds.forEach(id => {
+    const b = document.getElementById(id);
+    if (b) {
+      b.disabled = true;
+      b.innerText = 'Locating...';
+    }
+  });
+
+  navigator.geolocation.getCurrentPosition(
+    pos => {
+      btnIds.forEach(id => {
+        const b = document.getElementById(id);
+        if (b) {
+          b.disabled = false;
+          b.innerText = id === 'uiLocationOnBtn' ? 'Turn On Location' : 'Location On';
+        }
+      });
+      hideLocationOffPrompt();
+      refreshGPS();
+      showPunchToast(`Location enabled (±${Math.round(pos.coords.accuracy)}m).`);
+    },
+    geoErr => {
+      btnIds.forEach(id => {
+        const b = document.getElementById(id);
+        if (b) {
+          b.disabled = false;
+          b.innerText = id === 'uiLocationOnBtn' ? 'Turn On Location' : 'Location On';
+        }
+      });
+
+      if (geoErr?.code === 1) {
+        showLocationOffPrompt(
+          'Location permission was denied.',
+          'Enable Location in your phone Quick Settings AND allow Location for this site in Browser Settings, then tap "Turn On Location".'
+        );
+      } else if (geoErr?.code === 2) {
+        showLocationOffPrompt(
+          'Device GPS / Location Services is turned OFF.',
+          'Swipe down your phone Quick Settings → tap Location (GPS) ON with High Accuracy, then tap "Turn On Location".'
+        );
+      } else {
+        showLocationOffPrompt(
+          'Unable to get GPS fix (timed out).',
+          'Make sure phone Location (GPS) is switched ON and step near an open area, then tap "Turn On Location".'
+        );
+      }
+      refreshGPS();
+    },
+    { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+  );
+}
+
 function haversineMeters(lat1, lon1, lat2, lon2) {
   const R = 6371000;
   const toRad = deg => (deg * Math.PI) / 180;
@@ -848,7 +985,8 @@ function haversineMeters(lat1, lon1, lat2, lon2) {
 
 function validatePunchGeofence(punchType = 'IN') {
   if (!liveCoords) {
-    return { ok: false, message: `Live GPS required to clock ${punchType === 'IN' ? 'in' : 'out'}.` };
+    requestEnableLocation();
+    return { ok: false, message: `Turn on Location (GPS) to clock ${punchType === 'IN' ? 'in' : 'out'}.` };
   }
   if (!currentLocation || currentLocation.latitude == null || currentLocation.longitude == null) {
     return { ok: false, message: 'No site assigned to your profile.' };
@@ -1084,6 +1222,7 @@ function updateSupervisorGeofenceCard(latitude, longitude, accuracy) {
 }
 
 function refreshGPS() {
+  bindLocationPermissionWatcher();
   const statusEl = document.getElementById('uiGpsReadout');
   const inBtn = document.getElementById('uiEmpClockInBtn');
   const outBtn = document.getElementById('uiEmpClockOutBtn');
@@ -1094,11 +1233,13 @@ function refreshGPS() {
   if (!navigator.geolocation) {
     liveCoords = null;
     if (statusEl) statusEl.innerText = 'GPS unavailable';
+    showLocationOffPrompt('GPS geolocation is unavailable on this browser.');
     return;
   }
 
   navigator.geolocation.getCurrentPosition(
     pos => {
+      hideLocationOffPrompt();
       const { latitude, longitude, accuracy } = pos.coords;
       const ageMs = Date.now() - pos.timestamp;
       if (ageMs > 15000 || accuracy > 120 || accuracy === 0) {
@@ -1142,14 +1283,33 @@ function refreshGPS() {
     },
     geoErr => {
       liveCoords = null;
-      const codeMap = { 1: 'Permission Denied (Code 1)', 2: 'Position Unavailable (Code 2)', 3: 'GPS Timeout (Code 3)' };
-      const reason = codeMap[geoErr?.code] || geoErr?.message || 'Enable High GPS';
+      if (inBtn) inBtn.disabled = true;
+      if (outBtn && !outBtn.dataset.completedDay) outBtn.disabled = true;
+      if (supInBtn) supInBtn.disabled = true;
+      if (supOutBtn) supOutBtn.disabled = true;
+
+      const codeMap = { 1: 'Location Permission Denied', 2: 'Location Off / Unavailable', 3: 'GPS Timeout' };
+      const reason = codeMap[geoErr?.code] || geoErr?.message || 'Turn On Location';
       if (statusEl) {
-        statusEl.className = 'text-[10px] text-rose-400 truncate';
+        statusEl.className = 'text-[10px] text-amber-400 truncate';
         statusEl.innerText = reason;
       }
       const detailEl = document.getElementById('uiEmpZoneDetail');
-      if (detailEl) detailEl.innerText = reason;
+      if (detailEl) {
+        detailEl.className = 'text-[11px] truncate text-amber-300';
+        detailEl.innerText = `${reason} — Tap Location On`;
+      }
+      const supDetailEl = document.getElementById('uiSupGeoDetail');
+      if (supDetailEl) {
+        supDetailEl.className = 'text-[11px] mt-0.5 text-amber-300';
+        supDetailEl.innerText = `${reason} — Tap Location On`;
+      }
+
+      showLocationOffPrompt(
+        geoErr?.code === 1
+          ? 'Location access is blocked. Tap "Turn On Location" or enable Location permission in browser settings.'
+          : 'Device Location (GPS) is off. Tap "Turn On Location" and turn on GPS on your phone.'
+      );
     },
     { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
   );
