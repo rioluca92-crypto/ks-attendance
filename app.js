@@ -3849,11 +3849,11 @@ function buildStaffSheetRows(report, startDate, endDate) {
     ...report.dailyRows.map(r => [r.dateStr, r.dayLabel, r.site, r.status, r.firstIn, r.lastOut, r.workedStr, r.otStr]),
     [],
     ['Summary Metric', 'Value', 'Notes'],
-    ['Present Days', report.presentScore, 'Full = 1.0, Half Day = 0.5'],
-    ['Holidays', report.holidayCount, 'Applicable site/all-site holidays'],
-    ['Sundays', report.sundayCount, 'Sundays in selected range'],
-    ['Total Paid Days', report.totalPaidDays, 'Present Days + Holidays + Sundays'],
-    ['Leave Days', report.leaveDays, 'Unpunched past/current working days'],
+    ['Total Present', report.presentScore, 'Full = 1.0, Half Day = 0.5'],
+    ['Absent', report.leaveDays, 'Unpunched past/current working days'],
+    ['Holiday', report.holidayCount, 'Applicable site/all-site holidays'],
+    ['Sunday', report.sundayCount, 'Sundays in selected range'],
+    ['Total Paid Days', report.totalPaidDays, 'Total Present + Holiday + Sunday'],
     ['Total Worked', report.totalWorkedStr, 'Cumulative worked duration'],
     ['Total OT', report.totalOtStr, 'Cumulative overtime duration']
   ];
@@ -3902,7 +3902,7 @@ function styleStaffSheet(ws, totalRows) {
     const statusVal = String(ws[XLSX.utils.encode_cell({ r, c: 3 })]?.v || '');
     const isSummaryHdr = label === 'Summary Metric';
     const isPaidRow = label === 'Total Paid Days';
-    const isSummaryRow = ['Present Days', 'Holidays', 'Sundays', 'Total Paid Days', 'Leave Days', 'Total Worked', 'Total OT'].includes(label);
+    const isSummaryRow = ['Total Present', 'Absent', 'Holiday', 'Sunday', 'Total Paid Days', 'Total Worked', 'Total OT'].includes(label);
 
     for (let c = 0; c < 8; c++) {
       let fill = r % 2 === 1 ? EXCEL_STYLES.zebraFill : EXCEL_STYLES.whiteFill;
@@ -3949,17 +3949,17 @@ function buildSummarySheetRows(reports, startDate, endDate) {
     ['KS ELECTRO SOLUTIONS — CONSOLIDATED ATTENDANCE & OVERTIME SUMMARY'],
     [`Period: ${formatDisplayDateDDMMYYYY(startDate)} to ${formatDisplayDateDDMMYYYY(endDate)}`, `Total Staff: ${reports.length}`],
     [],
-    ['Code', 'Name', 'Role', 'Site', 'Present Days', 'Holidays', 'Sundays', 'Total Paid Days', 'Leave Days', 'Total Worked', 'Total OT'],
+    ['Code', 'Name', 'Role', 'Site', 'Total Present', 'Absent', 'Holiday', 'Sunday', 'Total Paid Days', 'Total Worked', 'Total OT'],
     ...reports.map(r => [
       r.emp.emp_code,
       r.emp.full_name,
       getRoleLabel(r.emp.role),
       r.siteName,
       r.presentScore,
+      r.leaveDays,
       r.holidayCount,
       r.sundayCount,
       r.totalPaidDays,
-      r.leaveDays,
       r.totalWorkedStr,
       r.totalOtStr
     ])
@@ -3976,11 +3976,11 @@ function styleSummarySheet(ws, totalRows) {
     { wch: 24 },
     { wch: 18 },
     { wch: 22 },
-    { wch: 13 },
-    { wch: 11 },
-    { wch: 11 },
-    { wch: 15 },
-    { wch: 12 },
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 16 },
     { wch: 14 },
     { wch: 14 }
   ];
@@ -4009,7 +4009,7 @@ function styleSummarySheet(ws, totalRows) {
 
   for (let r = 4; r < totalRows; r++) {
     for (let c = 0; c < 11; c++) {
-      const isPaidCol = c === 7;
+      const isPaidCol = c === 8;
       const fill = isPaidCol ? EXCEL_STYLES.paidFill : r % 2 === 1 ? EXCEL_STYLES.zebraFill : EXCEL_STYLES.whiteFill;
       applyExcelCellStyle(ws, r, c, {
         font: {
@@ -4019,6 +4019,157 @@ function styleSummarySheet(ws, totalRows) {
         },
         fill,
         alignment: { horizontal: c === 1 || c === 2 || c === 3 ? 'left' : 'center', vertical: 'center' },
+        border: EXCEL_STYLES.thinBorder
+      });
+    }
+  }
+}
+
+function buildAllStaffMasterRows(reports, startDate, endDate) {
+  const rows = [
+    ['KS ELECTRO SOLUTIONS — ALL STAFF IN, OUT, OT & PAID DAYS MASTER SHEET'],
+    [`Period: ${formatDisplayDateDDMMYYYY(startDate)} to ${formatDisplayDateDDMMYYYY(endDate)}`, `Total Staff: ${reports.length}`],
+    [],
+    [
+      'Code',
+      'Name',
+      'Role',
+      'Site',
+      'Date',
+      'Day / Occasion',
+      'Status',
+      'In',
+      'Out',
+      'Worked',
+      'OT',
+      'Total Present',
+      'Absent',
+      'Holiday',
+      'Sunday',
+      'Total Paid Days',
+      'Total Worked',
+      'Total OT'
+    ]
+  ];
+
+  reports.forEach((rep, empIdx) => {
+    rep.dailyRows.forEach((d, dayIdx) => {
+      const isFirstRow = dayIdx === 0;
+      rows.push([
+        rep.emp.emp_code,
+        rep.emp.full_name,
+        getRoleLabel(rep.emp.role),
+        d.site,
+        d.dateStr,
+        d.dayLabel,
+        d.status,
+        d.firstIn,
+        d.lastOut,
+        d.workedStr,
+        d.otStr,
+        isFirstRow ? rep.presentScore : '',
+        isFirstRow ? rep.leaveDays : '',
+        isFirstRow ? rep.holidayCount : '',
+        isFirstRow ? rep.sundayCount : '',
+        isFirstRow ? rep.totalPaidDays : '',
+        isFirstRow ? rep.totalWorkedStr : '',
+        isFirstRow ? rep.totalOtStr : ''
+      ]);
+    });
+    if (empIdx < reports.length - 1) {
+      rows.push([]);
+    }
+  });
+
+  return rows;
+}
+
+function styleAllStaffMasterSheet(ws, totalRows) {
+  const colCount = 18;
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: colCount - 1 } },
+    { s: { r: 1, c: 2 }, e: { r: 1, c: colCount - 1 } }
+  ];
+  ws['!cols'] = [
+    { wch: 10 },
+    { wch: 22 },
+    { wch: 17 },
+    { wch: 20 },
+    { wch: 13 },
+    { wch: 22 },
+    { wch: 24 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 13 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 15 },
+    { wch: 13 },
+    { wch: 13 }
+  ];
+  ws['!rows'] = [{ hpt: 26 }, { hpt: 20 }, { hpt: 10 }, { hpt: 22 }];
+
+  for (let c = 0; c < colCount; c++) {
+    applyExcelCellStyle(ws, 0, c, {
+      font: { bold: true, sz: 12, color: { rgb: 'FFFFFF' } },
+      fill: EXCEL_STYLES.bannerFill,
+      alignment: { horizontal: 'left', vertical: 'center' },
+      border: EXCEL_STYLES.headerBorder
+    });
+    applyExcelCellStyle(ws, 1, c, {
+      font: { bold: true, sz: 10, color: { rgb: '0F172A' } },
+      fill: { fgColor: { rgb: 'E2E8F0' } },
+      alignment: { horizontal: 'left', vertical: 'center' },
+      border: EXCEL_STYLES.thinBorder
+    });
+    applyExcelCellStyle(ws, 3, c, {
+      font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
+      fill: c >= 11 ? EXCEL_STYLES.subHeaderFill : EXCEL_STYLES.headerFill,
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: EXCEL_STYLES.headerBorder
+    });
+  }
+
+  for (let r = 4; r < totalRows; r++) {
+    const codeVal = String(ws[XLSX.utils.encode_cell({ r, c: 0 })]?.v || '').trim();
+    if (!codeVal) continue;
+
+    const statusVal = String(ws[XLSX.utils.encode_cell({ r, c: 6 })]?.v || '');
+    const hasSummaryVal = ws[XLSX.utils.encode_cell({ r, c: 11 })]?.v !== '';
+
+    for (let c = 0; c < colCount; c++) {
+      let fill = r % 2 === 1 ? EXCEL_STYLES.zebraFill : EXCEL_STYLES.whiteFill;
+      let bold = c === 0 || c === 1 || (c >= 11 && hasSummaryVal);
+      let color = '0F172A';
+
+      if (c === 15 && hasSummaryVal) {
+        fill = EXCEL_STYLES.paidFill;
+        color = '14532D';
+      } else if (c >= 11 && hasSummaryVal) {
+        fill = EXCEL_STYLES.summaryFill;
+      } else if (statusVal.startsWith('Holiday')) {
+        fill = EXCEL_STYLES.holidayFill;
+        if (c === 6) {
+          bold = true;
+          color = '92400E';
+        }
+      } else if (statusVal === 'Leave') {
+        fill = EXCEL_STYLES.absentFill;
+        if (c === 6) {
+          bold = true;
+          color = '9F1239';
+        }
+      } else if (statusVal === 'Sunday') {
+        fill = EXCEL_STYLES.sundayFill;
+      }
+
+      applyExcelCellStyle(ws, r, c, {
+        font: { bold, sz: 10, color: { rgb: color } },
+        fill,
+        alignment: { horizontal: [1, 2, 3, 5, 6].includes(c) ? 'left' : 'center', vertical: 'center' },
         border: EXCEL_STYLES.thinBorder
       });
     }
@@ -4054,6 +4205,9 @@ async function exportSiteWorkbook() {
   const summaryRows = buildSummarySheetRows(staffReports, startDate, endDate);
   addStyledSheet(summaryRows, 'All Staff Summary', styleSummarySheet);
 
+  const masterRows = buildAllStaffMasterRows(staffReports, startDate, endDate);
+  addStyledSheet(masterRows, 'All Staff In Out OT', styleAllStaffMasterSheet);
+
   staffReports.forEach(rep => {
     const rows = buildStaffSheetRows(rep, startDate, endDate);
     addStyledSheet(rows, `${rep.emp.emp_code} ${rep.emp.full_name}`, styleStaffSheet);
@@ -4070,10 +4224,29 @@ async function exportCSV() {
 
   const { staffReports } = await fetchRangeReportData(startDate, endDate);
   const csvRows = [
-    ['KS ELECTRO SOLUTIONS — ATTENDANCE & OVERTIME EXPORT'],
+    ['KS ELECTRO SOLUTIONS — ALL STAFF IN, OUT, OT & PAID DAYS EXPORT'],
     [`Period: ${formatDisplayDateDDMMYYYY(startDate)} to ${formatDisplayDateDDMMYYYY(endDate)}`],
     [],
-    ['Code', 'Name', 'Role', 'Site', 'Date', 'Day / Occasion', 'Status', 'Clock In', 'Clock Out', 'Worked', 'Overtime', 'Present Days', 'Holidays', 'Sundays', 'Total Paid Days', 'Leave Days', 'Total Worked', 'Total OT']
+    [
+      'Code',
+      'Name',
+      'Role',
+      'Site',
+      'Date',
+      'Day / Occasion',
+      'Status',
+      'In',
+      'Out',
+      'Worked',
+      'OT',
+      'Total Present',
+      'Absent',
+      'Holiday',
+      'Sunday',
+      'Total Paid Days',
+      'Total Worked',
+      'Total OT'
+    ]
   ];
 
   staffReports.forEach(rep => {
@@ -4091,10 +4264,10 @@ async function exportCSV() {
         d.workedStr,
         d.otStr,
         rep.presentScore,
+        rep.leaveDays,
         rep.holidayCount,
         rep.sundayCount,
         rep.totalPaidDays,
-        rep.leaveDays,
         rep.totalWorkedStr,
         rep.totalOtStr
       ]);
@@ -4102,13 +4275,16 @@ async function exportCSV() {
   });
 
   const csvContent =
-    'data:text/csv;charset=utf-8,' +
+    '\uFEFF' +
     csvRows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
 
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
-  link.setAttribute('href', encodeURI(csvContent));
+  link.href = url;
   link.setAttribute('download', `KS_Attendance_${startDate}_to_${endDate}.csv`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }
