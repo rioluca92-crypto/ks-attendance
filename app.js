@@ -3944,12 +3944,284 @@ function styleStaffSheet(ws, totalRows) {
   }
 }
 
+function formatLongDateRangeHeader(startDate, endDate) {
+  const fmt = dStr => {
+    const [y, m, d] = dStr.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).toLocaleDateString('en-GB', {
+      timeZone: 'UTC',
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric'
+    });
+  };
+  return `${fmt(startDate)} - ${fmt(endDate)}`;
+}
+
+function buildMatrixTimesheetData(staffReports, startDate, endDate) {
+  const dates = enumerateDateRange(startDate, endDate);
+  const totalCols = 2 + staffReports.length * 3;
+  const rows = [];
+  const rowMeta = [];
+
+  // Row 0: Title Banner
+  const r0 = Array(totalCols).fill('');
+  r0[0] = 'Monthly Timesheets';
+  r0[2] = 'Ks Electro Solutions';
+  rows.push(r0);
+  rowMeta.push({ type: 'banner' });
+
+  // Row 1: Period Header
+  const r1 = Array(totalCols).fill('');
+  r1[0] = 'Period';
+  r1[1] = formatLongDateRangeHeader(startDate, endDate);
+  rows.push(r1);
+  rowMeta.push({ type: 'period' });
+
+  // Row 2: Member / Employee Name Header (3 columns per staff: FIRST IN, LAST OUT, OT)
+  const r2 = Array(totalCols).fill('');
+  staffReports.forEach((rep, idx) => {
+    const c = 2 + idx * 3;
+    r2[c] = 'Member';
+    r2[c + 1] = `${rep.emp.full_name} (${rep.emp.emp_code})`;
+  });
+  rows.push(r2);
+  rowMeta.push({ type: 'empHeader' });
+
+  // Row 3: Column Sub-headers (DATE, DAY, FIRST IN, LAST OUT, OT...)
+  const r3 = ['DATE', 'DAY'];
+  staffReports.forEach(() => {
+    r3.push('FIRST IN', 'LAST OUT', 'OT');
+  });
+  rows.push(r3);
+  rowMeta.push({ type: 'subHeader' });
+
+  // Daily Rows
+  dates.forEach((dStr, dayIdx) => {
+    const dateDisplay = formatDisplayDateDDMMYYYY(dStr);
+    const weekday = getWeekdayName(dStr);
+    const isSun = isSundayDateStr(dStr);
+
+    const anyWorked = staffReports.some(rep => {
+      const cell = rep.dailyRows[dayIdx];
+      return cell && cell.firstIn !== '-';
+    });
+
+    const allHoliday =
+      staffReports.length > 0 &&
+      staffReports.every(rep => rep.dailyRows[dayIdx]?.kind === 'holiday');
+
+    if (isSun && !anyWorked) {
+      const rSun = Array(totalCols).fill('');
+      rSun[0] = dateDisplay;
+      rSun[1] = weekday;
+      rSun[2] = 'S U N D A Y';
+      rows.push(rSun);
+      rowMeta.push({ type: 'sundayMerged' });
+      return;
+    }
+
+    if (allHoliday && !anyWorked) {
+      const holTitle =
+        staffReports[0]?.dailyRows[dayIdx]?.dayLabel?.replace(/^Holiday\s*\(|\)$/g, '') || 'HOLIDAY';
+      const rHol = Array(totalCols).fill('');
+      rHol[0] = dateDisplay;
+      rHol[1] = weekday;
+      rHol[2] = `HOLIDAY (${holTitle.toUpperCase()})`;
+      rows.push(rHol);
+      rowMeta.push({ type: 'holidayMerged' });
+      return;
+    }
+
+    const rDay = [dateDisplay, weekday];
+    staffReports.forEach(rep => {
+      const cell = rep.dailyRows[dayIdx];
+      if (!cell) {
+        rDay.push('-', '-', '00h:00m');
+      } else if (cell.kind === 'leave') {
+        rDay.push('L', 'L', '00h:00m');
+      } else if (cell.kind === 'holiday' && cell.firstIn === '-') {
+        rDay.push('H', 'H', '00h:00m');
+      } else if (cell.kind === 'sunday' && cell.firstIn === '-') {
+        rDay.push('S', 'S', '00h:00m');
+      } else {
+        rDay.push(cell.firstIn, cell.lastOut, cell.otStr);
+      }
+    });
+    rows.push(rDay);
+    rowMeta.push({ type: 'daily' });
+  });
+
+  // Blank separator row before summary block
+  rows.push(Array(totalCols).fill(''));
+  rowMeta.push({ type: 'spacer' });
+
+  // Summary Rows (aligned beneath each employee's 3-column block)
+  const summaryDefs = [
+    { label: 'Total Present', key: 'presentScore', kind: 'summary' },
+    { label: 'Absent', key: 'leaveDays', kind: 'summary' },
+    { label: 'Holiday', key: 'holidayCount', kind: 'summary' },
+    { label: 'Sunday', key: 'sundayCount', kind: 'summary' },
+    { label: 'Total Paid Day', key: 'totalPaidDays', kind: 'paid' },
+    { label: 'Total Worked', key: 'totalWorkedStr', kind: 'summary' },
+    { label: 'Total OT', key: 'totalOtStr', kind: 'summary' }
+  ];
+
+  summaryDefs.forEach(def => {
+    const sRow = Array(totalCols).fill('');
+    sRow[0] = def.label;
+    staffReports.forEach((rep, idx) => {
+      const c = 2 + idx * 3;
+      sRow[c] = rep[def.key];
+    });
+    rows.push(sRow);
+    rowMeta.push({ type: def.kind });
+  });
+
+  return { rows, rowMeta, totalCols, staffCount: staffReports.length };
+}
+
+function styleMatrixTimesheet(ws, matrix) {
+  const { rows, rowMeta, totalCols, staffCount } = matrix;
+  const merges = [];
+
+  if (totalCols > 2) {
+    merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 1 } });
+    merges.push({ s: { r: 0, c: 2 }, e: { r: 0, c: totalCols - 1 } });
+    merges.push({ s: { r: 1, c: 1 }, e: { r: 1, c: totalCols - 1 } });
+  }
+
+  // Merge employee name across LAST OUT + OT columns in row 2
+  for (let i = 0; i < staffCount; i++) {
+    const c = 2 + i * 3;
+    merges.push({ s: { r: 2, c: c + 1 }, e: { r: 2, c: c + 2 } });
+  }
+
+  rowMeta.forEach((meta, r) => {
+    if ((meta.type === 'sundayMerged' || meta.type === 'holidayMerged') && totalCols > 2) {
+      merges.push({ s: { r, c: 2 }, e: { r, c: totalCols - 1 } });
+    } else if ((meta.type === 'summary' || meta.type === 'paid') && totalCols > 2) {
+      merges.push({ s: { r, c: 0 }, e: { r, c: 1 } });
+      for (let i = 0; i < staffCount; i++) {
+        const c = 2 + i * 3;
+        merges.push({ s: { r, c }, e: { r, c: c + 2 } });
+      }
+    }
+  });
+
+  ws['!merges'] = merges;
+
+  const cols = [{ wch: 13 }, { wch: 13 }];
+  for (let i = 0; i < staffCount; i++) {
+    cols.push({ wch: 11 }, { wch: 11 }, { wch: 10 });
+  }
+  ws['!cols'] = cols;
+  ws['!rows'] = [{ hpt: 28 }, { hpt: 20 }, { hpt: 24 }, { hpt: 20 }];
+
+  const gridBorder = {
+    top: { style: 'thin', color: { rgb: '64748B' } },
+    bottom: { style: 'thin', color: { rgb: '64748B' } },
+    left: { style: 'thin', color: { rgb: '64748B' } },
+    right: { style: 'thin', color: { rgb: '64748B' } }
+  };
+
+  for (let r = 0; r < rows.length; r++) {
+    const meta = rowMeta[r]?.type || 'daily';
+    if (meta === 'spacer') continue;
+
+    for (let c = 0; c < totalCols; c++) {
+      const val = String(rows[r][c] ?? '');
+
+      if (meta === 'banner') {
+        applyExcelCellStyle(ws, r, c, {
+          font: { bold: true, sz: 14, color: { rgb: 'D97706' } },
+          fill: { fgColor: { rgb: 'FFFFFF' } },
+          alignment: { horizontal: 'center', vertical: 'center' },
+          border: gridBorder
+        });
+      } else if (meta === 'period') {
+        applyExcelCellStyle(ws, r, c, {
+          font: { bold: true, sz: 10, color: { rgb: '0F172A' } },
+          fill: { fgColor: { rgb: 'F8FAFC' } },
+          alignment: { horizontal: 'center', vertical: 'center' },
+          border: gridBorder
+        });
+      } else if (meta === 'empHeader') {
+        const isMemberTag = c >= 2 && (c - 2) % 3 === 0;
+        applyExcelCellStyle(ws, r, c, {
+          font: { bold: true, sz: 10, color: { rgb: '0F172A' } },
+          fill: { fgColor: { rgb: isMemberTag ? 'F1F5F9' : 'E2E8F0' } },
+          alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+          border: gridBorder
+        });
+      } else if (meta === 'subHeader') {
+        applyExcelCellStyle(ws, r, c, {
+          font: { bold: true, sz: 9, color: { rgb: '475569' } },
+          fill: { fgColor: { rgb: 'F8FAFC' } },
+          alignment: { horizontal: 'center', vertical: 'center' },
+          border: gridBorder
+        });
+      } else if (meta === 'sundayMerged') {
+        applyExcelCellStyle(ws, r, c, {
+          font: {
+            bold: c >= 2,
+            sz: c >= 2 ? 10 : 9.5,
+            color: { rgb: c >= 2 ? 'DC2626' : '334155' }
+          },
+          fill: { fgColor: { rgb: 'FFFFFF' } },
+          alignment: { horizontal: c === 1 ? 'left' : 'center', vertical: 'center' },
+          border: gridBorder
+        });
+      } else if (meta === 'holidayMerged') {
+        applyExcelCellStyle(ws, r, c, {
+          font: {
+            bold: c >= 2,
+            sz: c >= 2 ? 10 : 9.5,
+            color: { rgb: c >= 2 ? 'B45309' : '334155' }
+          },
+          fill: { fgColor: { rgb: 'FEF3C7' } },
+          alignment: { horizontal: c === 1 ? 'left' : 'center', vertical: 'center' },
+          border: gridBorder
+        });
+      } else if (meta === 'paid') {
+        applyExcelCellStyle(ws, r, c, {
+          font: { bold: true, sz: 10, color: { rgb: '14532D' } },
+          fill: EXCEL_STYLES.paidFill,
+          alignment: { horizontal: c < 2 ? 'left' : 'center', vertical: 'center' },
+          border: gridBorder
+        });
+      } else if (meta === 'summary') {
+        applyExcelCellStyle(ws, r, c, {
+          font: { bold: true, sz: 10, color: { rgb: '0F172A' } },
+          fill: EXCEL_STYLES.summaryFill,
+          alignment: { horizontal: c < 2 ? 'left' : 'center', vertical: 'center' },
+          border: gridBorder
+        });
+      } else {
+        const isLeaveCell = val === 'L';
+        const isOtCol = c >= 2 && (c - 2) % 3 === 2;
+        applyExcelCellStyle(ws, r, c, {
+          font: {
+            bold: isLeaveCell || (isOtCol && val !== '00h:00m'),
+            sz: 9.5,
+            color: {
+              rgb: isLeaveCell ? 'DC2626' : isOtCol && val !== '00h:00m' ? '0369A1' : '0F172A'
+            }
+          },
+          fill: { fgColor: { rgb: isLeaveCell ? 'FFF1F2' : 'FFFFFF' } },
+          alignment: { horizontal: c === 1 ? 'left' : 'center', vertical: 'center' },
+          border: gridBorder
+        });
+      }
+    }
+  }
+}
+
 function buildSummarySheetRows(reports, startDate, endDate) {
   return [
     ['KS ELECTRO SOLUTIONS — CONSOLIDATED ATTENDANCE & OVERTIME SUMMARY'],
     [`Period: ${formatDisplayDateDDMMYYYY(startDate)} to ${formatDisplayDateDDMMYYYY(endDate)}`, `Total Staff: ${reports.length}`],
     [],
-    ['Code', 'Name', 'Role', 'Site', 'Total Present', 'Absent', 'Holiday', 'Sunday', 'Total Paid Days', 'Total Worked', 'Total OT'],
+    ['Code', 'Name', 'Role', 'Site', 'Total Present', 'Absent', 'Holiday', 'Sunday', 'Total Paid Day', 'Total Worked', 'Total OT'],
     ...reports.map(r => [
       r.emp.emp_code,
       r.emp.full_name,
@@ -4025,157 +4297,6 @@ function styleSummarySheet(ws, totalRows) {
   }
 }
 
-function buildAllStaffMasterRows(reports, startDate, endDate) {
-  const rows = [
-    ['KS ELECTRO SOLUTIONS — ALL STAFF IN, OUT, OT & PAID DAYS MASTER SHEET'],
-    [`Period: ${formatDisplayDateDDMMYYYY(startDate)} to ${formatDisplayDateDDMMYYYY(endDate)}`, `Total Staff: ${reports.length}`],
-    [],
-    [
-      'Code',
-      'Name',
-      'Role',
-      'Site',
-      'Date',
-      'Day / Occasion',
-      'Status',
-      'In',
-      'Out',
-      'Worked',
-      'OT',
-      'Total Present',
-      'Absent',
-      'Holiday',
-      'Sunday',
-      'Total Paid Days',
-      'Total Worked',
-      'Total OT'
-    ]
-  ];
-
-  reports.forEach((rep, empIdx) => {
-    rep.dailyRows.forEach((d, dayIdx) => {
-      const isFirstRow = dayIdx === 0;
-      rows.push([
-        rep.emp.emp_code,
-        rep.emp.full_name,
-        getRoleLabel(rep.emp.role),
-        d.site,
-        d.dateStr,
-        d.dayLabel,
-        d.status,
-        d.firstIn,
-        d.lastOut,
-        d.workedStr,
-        d.otStr,
-        isFirstRow ? rep.presentScore : '',
-        isFirstRow ? rep.leaveDays : '',
-        isFirstRow ? rep.holidayCount : '',
-        isFirstRow ? rep.sundayCount : '',
-        isFirstRow ? rep.totalPaidDays : '',
-        isFirstRow ? rep.totalWorkedStr : '',
-        isFirstRow ? rep.totalOtStr : ''
-      ]);
-    });
-    if (empIdx < reports.length - 1) {
-      rows.push([]);
-    }
-  });
-
-  return rows;
-}
-
-function styleAllStaffMasterSheet(ws, totalRows) {
-  const colCount = 18;
-  ws['!merges'] = [
-    { s: { r: 0, c: 0 }, e: { r: 0, c: colCount - 1 } },
-    { s: { r: 1, c: 2 }, e: { r: 1, c: colCount - 1 } }
-  ];
-  ws['!cols'] = [
-    { wch: 10 },
-    { wch: 22 },
-    { wch: 17 },
-    { wch: 20 },
-    { wch: 13 },
-    { wch: 22 },
-    { wch: 24 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 13 },
-    { wch: 10 },
-    { wch: 10 },
-    { wch: 10 },
-    { wch: 15 },
-    { wch: 13 },
-    { wch: 13 }
-  ];
-  ws['!rows'] = [{ hpt: 26 }, { hpt: 20 }, { hpt: 10 }, { hpt: 22 }];
-
-  for (let c = 0; c < colCount; c++) {
-    applyExcelCellStyle(ws, 0, c, {
-      font: { bold: true, sz: 12, color: { rgb: 'FFFFFF' } },
-      fill: EXCEL_STYLES.bannerFill,
-      alignment: { horizontal: 'left', vertical: 'center' },
-      border: EXCEL_STYLES.headerBorder
-    });
-    applyExcelCellStyle(ws, 1, c, {
-      font: { bold: true, sz: 10, color: { rgb: '0F172A' } },
-      fill: { fgColor: { rgb: 'E2E8F0' } },
-      alignment: { horizontal: 'left', vertical: 'center' },
-      border: EXCEL_STYLES.thinBorder
-    });
-    applyExcelCellStyle(ws, 3, c, {
-      font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
-      fill: c >= 11 ? EXCEL_STYLES.subHeaderFill : EXCEL_STYLES.headerFill,
-      alignment: { horizontal: 'center', vertical: 'center' },
-      border: EXCEL_STYLES.headerBorder
-    });
-  }
-
-  for (let r = 4; r < totalRows; r++) {
-    const codeVal = String(ws[XLSX.utils.encode_cell({ r, c: 0 })]?.v || '').trim();
-    if (!codeVal) continue;
-
-    const statusVal = String(ws[XLSX.utils.encode_cell({ r, c: 6 })]?.v || '');
-    const hasSummaryVal = ws[XLSX.utils.encode_cell({ r, c: 11 })]?.v !== '';
-
-    for (let c = 0; c < colCount; c++) {
-      let fill = r % 2 === 1 ? EXCEL_STYLES.zebraFill : EXCEL_STYLES.whiteFill;
-      let bold = c === 0 || c === 1 || (c >= 11 && hasSummaryVal);
-      let color = '0F172A';
-
-      if (c === 15 && hasSummaryVal) {
-        fill = EXCEL_STYLES.paidFill;
-        color = '14532D';
-      } else if (c >= 11 && hasSummaryVal) {
-        fill = EXCEL_STYLES.summaryFill;
-      } else if (statusVal.startsWith('Holiday')) {
-        fill = EXCEL_STYLES.holidayFill;
-        if (c === 6) {
-          bold = true;
-          color = '92400E';
-        }
-      } else if (statusVal === 'Leave') {
-        fill = EXCEL_STYLES.absentFill;
-        if (c === 6) {
-          bold = true;
-          color = '9F1239';
-        }
-      } else if (statusVal === 'Sunday') {
-        fill = EXCEL_STYLES.sundayFill;
-      }
-
-      applyExcelCellStyle(ws, r, c, {
-        font: { bold, sz: 10, color: { rgb: color } },
-        fill,
-        alignment: { horizontal: [1, 2, 3, 5, 6].includes(c) ? 'left' : 'center', vertical: 'center' },
-        border: EXCEL_STYLES.thinBorder
-      });
-    }
-  }
-}
-
 async function exportSiteWorkbook() {
   if (typeof XLSX === 'undefined') return alert('Excel library unavailable.');
   const today = getISTDateString();
@@ -4202,12 +4323,15 @@ async function exportSiteWorkbook() {
     XLSX.utils.book_append_sheet(wb, ws, candidate);
   }
 
+  // Tab 1: Monthly Timesheet Matrix (Reference Sheet Format with In, Out, OT & Totals)
+  const matrix = buildMatrixTimesheetData(staffReports, startDate, endDate);
+  addStyledSheet(matrix.rows, 'Monthly Timesheets', ws => styleMatrixTimesheet(ws, matrix));
+
+  // Tab 2: Consolidated All-Staff Summary
   const summaryRows = buildSummarySheetRows(staffReports, startDate, endDate);
   addStyledSheet(summaryRows, 'All Staff Summary', styleSummarySheet);
 
-  const masterRows = buildAllStaffMasterRows(staffReports, startDate, endDate);
-  addStyledSheet(masterRows, 'All Staff In Out OT', styleAllStaffMasterSheet);
-
+  // Individual Staff Tabs
   staffReports.forEach(rep => {
     const rows = buildStaffSheetRows(rep, startDate, endDate);
     addStyledSheet(rows, `${rep.emp.emp_code} ${rep.emp.full_name}`, styleStaffSheet);
@@ -4223,60 +4347,11 @@ async function exportCSV() {
   if (startDate > endDate) return alert('From Date cannot be after To Date.');
 
   const { staffReports } = await fetchRangeReportData(startDate, endDate);
-  const csvRows = [
-    ['KS ELECTRO SOLUTIONS — ALL STAFF IN, OUT, OT & PAID DAYS EXPORT'],
-    [`Period: ${formatDisplayDateDDMMYYYY(startDate)} to ${formatDisplayDateDDMMYYYY(endDate)}`],
-    [],
-    [
-      'Code',
-      'Name',
-      'Role',
-      'Site',
-      'Date',
-      'Day / Occasion',
-      'Status',
-      'In',
-      'Out',
-      'Worked',
-      'OT',
-      'Total Present',
-      'Absent',
-      'Holiday',
-      'Sunday',
-      'Total Paid Days',
-      'Total Worked',
-      'Total OT'
-    ]
-  ];
-
-  staffReports.forEach(rep => {
-    rep.dailyRows.forEach(d => {
-      csvRows.push([
-        rep.emp.emp_code,
-        rep.emp.full_name,
-        getRoleLabel(rep.emp.role),
-        d.site,
-        d.dateStr,
-        d.dayLabel,
-        d.status,
-        d.firstIn,
-        d.lastOut,
-        d.workedStr,
-        d.otStr,
-        rep.presentScore,
-        rep.leaveDays,
-        rep.holidayCount,
-        rep.sundayCount,
-        rep.totalPaidDays,
-        rep.totalWorkedStr,
-        rep.totalOtStr
-      ]);
-    });
-  });
+  const matrix = buildMatrixTimesheetData(staffReports, startDate, endDate);
 
   const csvContent =
     '\uFEFF' +
-    csvRows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+    matrix.rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
 
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -4288,3 +4363,4 @@ async function exportCSV() {
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
+
