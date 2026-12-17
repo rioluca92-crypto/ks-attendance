@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ks-attendance-shell-v1';
+const CACHE_NAME = 'ks-attendance-shell-v4';
 const APP_SHELL = [
   './', './index.html', './app.js', './manifest.json',
   './ks-logo.png', './icon-192.png', './icon-512.png'

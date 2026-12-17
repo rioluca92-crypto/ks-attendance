@@ -3,207 +3,46 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0f172a" />
+  <meta name="theme-color" content="#f4f6fb" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>KS Electro Solutions — Field &amp; Site Attendance</title>
+  <title>KS Electro Solutions | Workforce Operations</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="./ks-logo.png" />
   <link rel="apple-touch-icon" sizes="192x192" href="./ks-logo.png" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <style>
-    * {
-      -webkit-tap-highlight-color: transparent;
-    }
-    html, body {
-      overscroll-behavior-y: contain;
-      background: #0d1522;
-    }
-    #uiEmpMap {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      min-height: 200px;
-      z-index: 0;
-    }
-    #uiSupMap, #uiAdminOverviewMap {
-      width: 100%;
-      height: 100%;
-      min-height: 300px;
-      z-index: 0;
-    }
-    .leaflet-container {
-      background: #111c2d;
-      font-family: inherit;
-      z-index: 0;
-    }
-    /* Custom dark scrollbar */
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-track { background: #0f172a; }
-    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 999px; }
-    ::-webkit-scrollbar-thumb:hover { background: #475569; }
 
-    /* KS Electro Solutions responsive visual system — presentation only.
-       Existing element IDs, inline handlers, application logic and data flow remain intact. */
-    :root {
-      color-scheme: dark;
-      --ks-bg: #081321;
-      --ks-panel: #111f31;
-      --ks-panel-2: #17283d;
-      --ks-line: rgba(148, 163, 184, .17);
-      --ks-cyan: #22d3ee;
-      --ks-green: #34d399;
-      --ks-amber: #fbbf24;
-    }
-    html { scroll-behavior: smooth; }
-    body {
-      background:
-        radial-gradient(ellipse at 12% -12%, rgba(14,165,233,.13), transparent 38%),
-        radial-gradient(ellipse at 92% 8%, rgba(245,158,11,.08), transparent 30%),
-        var(--ks-bg) !important;
-      color: #e5edf7;
-    }
-    body, button, input, select, textarea { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-    button { min-height: 38px; transition: transform .16s ease, filter .16s ease, box-shadow .16s ease; }
-    button:not(:disabled):active { transform: translateY(1px) scale(.99); }
-    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
-      outline: 2px solid var(--ks-cyan); outline-offset: 2px;
-    }
-    input, select, textarea {
-      max-width: 100%; min-width: 0; background-color: #0b1727 !important;
-      border-color: rgba(148,163,184,.25) !important;
-    }
-    input:focus, select:focus, textarea:focus { border-color: rgba(34,211,238,.8) !important; box-shadow: 0 0 0 3px rgba(34,211,238,.1); }
-    header.sticky {
-      background: rgba(8,19,33,.92) !important; border-color: rgba(34,211,238,.16) !important;
-      box-shadow: 0 8px 28px rgba(0,0,0,.22); backdrop-filter: blur(18px);
-    }
-    header img { object-fit: contain !important; background: #fff !important; }
-    .bg-\[\#161f30\], .bg-\[\#111927\], .bg-\[\#1a2436\] {
-      border-color: var(--ks-line) !important;
-      box-shadow: 0 12px 32px rgba(0,0,0,.14);
-    }
-    .rounded-2xl, .rounded-3xl { border-radius: 18px !important; }
-    .rounded-xl { border-radius: 13px !important; }
-    .bg-emerald-500, .bg-\[\#10b981\] { box-shadow: 0 8px 22px rgba(16,185,129,.16); }
-    .bg-cyan-500 { box-shadow: 0 8px 22px rgba(6,182,212,.14); }
-    .leaflet-container { border-radius: inherit; }
-
-    /* Sign-in */
-    #uiLoginScreen > div {
-      border: 1px solid rgba(34,211,238,.2) !important;
-      background: linear-gradient(145deg, rgba(20,37,57,.98), rgba(10,22,37,.98)) !important;
-      box-shadow: 0 24px 70px rgba(0,0,0,.38), 0 0 0 1px rgba(251,191,36,.035) inset !important;
-    }
-    #uiLoginScreen img { object-fit: contain !important; background: #fff; }
-
-    /* Employee — phone-first, then a two-column tablet / workstation layout. */
-    #uiEmpScreen > div:first-child {
-      border-color: rgba(34,211,238,.18) !important;
-      background: linear-gradient(155deg, #102036 0%, #0b1728 70%) !important;
-    }
-    #uiEmpScreen .relative.w-full.h-48 { min-height: 220px; }
-    #uiEmpBottomNav { padding-bottom: env(safe-area-inset-bottom); background: rgba(8,19,33,.96) !important; border-color: var(--ks-line) !important; }
-    #uiEmpBottomNav button, #uiSupBottomNav button { min-height: 54px; }
-
-    /* Supervisor workspace */
-    #uiSupScreen > div { max-width: 1440px; }
-    #uiSupScreen > div > .bg-\[\#161f30\]:first-child {
-      background: linear-gradient(105deg, rgba(17,39,60,.98), rgba(17,31,49,.98)) !important;
-      border-color: rgba(34,211,238,.2) !important;
-    }
-    #uiSupBottomNav { padding-bottom: env(safe-area-inset-bottom); background: rgba(8,19,33,.96) !important; }
-
-    /* Admin — stronger navigation, clear dashboard hierarchy and readable data grids. */
-    #uiAdminScreen > div > aside {
-      background: rgba(11,25,42,.96) !important; border-color: var(--ks-line) !important;
-    }
-    #uiAdminScreen > div > main { min-width: 0; }
-    #uiAdminScreen .ui-admin-panel > .bg-\[\#161f30\],
-    #uiSupScreen .ui-sup-panel { border-color: var(--ks-line) !important; }
-    #uiAdminLogsList, #uiSupSiteLogsList { min-width: 0; }
-    #uiAdminScreen table { width: 100%; }
-
-    /* Consistent status and action affordances */
-    .text-emerald-400 { color: #4adea7 !important; }
-    .text-cyan-400 { color: #48d9ef !important; }
-    .text-amber-400 { color: #f8c45a !important; }
-    .border-slate-800, .border-slate-700 { border-color: var(--ks-line) !important; }
-
-    @media (min-width: 640px) {
-      #uiEmpScreen { padding-left: 16px; padding-right: 16px; }
-      #uiEmpScreen > div:first-child { border-radius: 24px; }
-    }
-    @media (min-width: 768px) {
-      #uiEmpScreen > div:first-child { max-width: 900px; min-height: 650px; }
-      #uiEmpScreen > div:first-child > .p-4.space-y-3\.5.flex-1,
-      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] {
-        display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); align-content: start; gap: 16px;
-      }
-      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] > :first-child,
-      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] > :nth-child(3) { grid-column: 1 / -1; }
-      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] > :nth-child(2) { align-self: start; }
-      #uiEmpScreen .relative.w-full.h-48 { height: 100%; min-height: 245px; }
-      #uiSupScreen > div { padding-left: 24px; padding-right: 24px; }
-      #uiSupLandingSec { grid-template-columns: repeat(12,minmax(0,1fr)); }
-      #uiSupLandingSec > :first-child { grid-column: span 8 / span 8; }
-      #uiSupLandingSec > :nth-child(2) { grid-column: span 4 / span 4; }
-      #uiSupMenuSec .ui-sup-panel { max-width: none; }
-      #uiAdminScreen > div > aside { width: 210px; }
-      #uiAdminScreen > div > aside nav { grid-template-columns: 1fr 1fr; }
-      #uiAdminScreen > div > main { padding: 24px; }
-    }
-    @media (min-width: 1024px) {
-      #uiEmpScreen { align-items: stretch; padding: 28px 32px; }
-      #uiEmpScreen > div:first-child { max-width: 1180px; width: 100%; margin: 0 auto; min-height: 650px; }
-      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] {
-        grid-template-columns: minmax(0,1.1fr) minmax(360px,.9fr); padding: 24px !important; gap: 18px;
-      }
-      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] > :first-child { grid-column: 1; }
-      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] > :nth-child(2) { grid-column: 1; }
-      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] > :nth-child(3) { grid-column: 1 / -1; }
-      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] > :nth-child(4) { grid-column: 2; grid-row: 1 / span 2; min-height: 100%; }
-      #uiEmpScreen .relative.w-full.h-48 { min-height: 340px; height: 100%; }
-      #uiSupScreen > div { max-width: 1440px; }
-      #uiSupLandingSec { grid-template-columns: repeat(12,minmax(0,1fr)); }
-      #uiSupLandingSec > :first-child { grid-column: span 8 / span 8; }
-      #uiSupLandingSec > :nth-child(2) { grid-column: span 4 / span 4; }
-      #uiAdminScreen > div > aside { width: 248px; }
-      #uiAdminScreen > div > aside nav { grid-template-columns: 1fr; }
-    }
-    @media (min-width: 1280px) {
-      #uiAdminScreen > div > main { padding: 30px 34px; }
-    }
-    @media (max-width: 639px) {
-      header.sticky { padding-left: 12px !important; padding-right: 12px !important; }
-      header h1 { font-size: 12px !important; letter-spacing: .035em !important; }
-      header p { font-size: 9px !important; }
-      #uiLogoutBtn, #uiSyncBtn { padding: 7px 9px !important; font-size: 10px !important; }
-      #uiEmpScreen > div:first-child { border-radius: 0 !important; min-height: calc(100dvh - 64px); }
-      #uiEmpScreen .p-4 { padding: 14px !important; }
-      #uiSupScreen > div { padding-left: 12px; padding-right: 12px; }
-      #uiSupScreen > div > .bg-\[\#161f30\]:first-child { align-items: flex-start; }
-      #uiSupScreen > div > .bg-\[\#161f30\]:first-child > div:last-child { width: 100%; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
-      #uiSupScreen > div > .bg-\[\#161f30\]:first-child button { padding-left: 7px; padding-right: 7px; font-size: 10px; }
-      #uiAdminScreen > div > aside { padding: 10px !important; }
-      #uiAdminScreen > div > aside nav { grid-template-columns: repeat(2,minmax(0,1fr)); }
-      #uiAdminScreen > div > aside nav button { min-height: 42px; font-size: 10px; }
-      #uiAdminScreen > div > main { padding: 13px !important; }
-      #uiAdminScreen .grid.grid-cols-2 > *, #uiSupScreen .grid.grid-cols-4 > * { min-width: 0; }
-      .overflow-x-auto { -webkit-overflow-scrolling: touch; }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
-    }
-
-  </style>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+
+  <style id="ks-new-enterprise-interface">
+:root{--ink:#14213d;--muted:#718096;--line:#e7ebf2;--paper:#fff;--canvas:#f4f6fb;--blue:#315bd6;--blue2:#2448b8;--orange:#f59e0b;--green:#07966f;--red:#dc4c64;--shadow:0 10px 30px rgba(31,52,91,.07)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}html,body{min-height:100%;background:var(--canvas)!important;color:var(--ink)!important;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;overscroll-behavior-y:contain}body{background:radial-gradient(ellipse at 15% 0%,#eaf0ff 0,transparent 35%),var(--canvas)!important}button,input,select,textarea{font:inherit}button{cursor:pointer;transition:all .18s ease}button:active{transform:translateY(1px)}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #b8c9ff!important;outline-offset:2px}::selection{background:#dbeafe;color:#173b83}::-webkit-scrollbar{width:7px;height:7px}::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:99px}
+/* Global application chrome */
+body>header{height:76px!important;padding:0 clamp(16px,3vw,42px)!important;background:rgba(255,255,255,.94)!important;border-bottom:1px solid var(--line)!important;box-shadow:0 3px 16px rgba(27,45,78,.04)!important;color:var(--ink)!important}body>header h1{color:#172b4d!important;font-size:15px!important;letter-spacing:.045em!important}body>header p{color:#c17b12!important}body>header img{background:#fff!important;box-shadow:0 3px 12px #14213d18!important;border-radius:13px!important}#uiHeaderClock{color:#263653!important}body>header>div:last-child>div{background:#f7f9fd!important;border:1px solid var(--line)!important;border-radius:12px!important}#uiSyncBtn{background:#e4f7ef!important;color:#087653!important;border:1px solid #bcebd7!important}#uiLogoutBtn{background:#fff!important;color:#46546b!important;border:1px solid var(--line)!important}
+#uiGlobalErrorBanner,#uiLocationOffBanner{max-width:1440px!important;padding-left:clamp(14px,3vw,36px)!important;padding-right:clamp(14px,3vw,36px)!important}#uiGlobalErrorBanner>div>div,#uiLocationOffBanner>div{border-radius:16px!important;box-shadow:var(--shadow)!important}
+/* Login */
+#uiLoginScreen{min-height:calc(100vh - 76px)!important;padding:32px 18px!important;background:radial-gradient(circle at 50% 35%,#e5edff 0,transparent 48%)!important}#uiLoginScreen>div{max-width:440px!important;background:#fff!important;border:1px solid #e6ebf4!important;border-radius:26px!important;padding:clamp(26px,5vw,42px)!important;box-shadow:0 24px 70px rgba(34,58,105,.13)!important;color:var(--ink)!important}#uiLoginScreen h2,#uiLoginScreen h3,#uiLoginScreen p,#uiLoginScreen label{color:var(--ink)!important}#uiLoginScreen input{background:#f8faff!important;color:#172b4d!important;border:1px solid #dce4f1!important;border-radius:12px!important;padding:13px 14px!important}#uiLoginScreen button[type=submit],#uiLoginScreen button.bg-cyan-500{background:linear-gradient(135deg,var(--blue),#5279ec)!important;color:#fff!important;border-radius:13px!important;box-shadow:0 8px 18px #315bd633!important;padding:13px!important}
+/* All role workspaces */
+#uiEmpScreen,#uiSupScreen,#uiAdminScreen{max-width:1500px!important;margin:0 auto!important;padding:clamp(14px,2.8vw,34px)!important;color:var(--ink)!important}#uiEmpScreen>div,#uiSupScreen>div,#uiAdminScreen>div{color:var(--ink)!important}#uiEmpScreen [class*=bg-\[\'#161f30\'\]],#uiSupScreen [class*=bg-\[\'#161f30\'\]],#uiAdminScreen [class*=bg-\[\'#161f30\'\]],#uiEmpScreen .bg-\[\#161f30\],#uiSupScreen .bg-\[\#161f30\],#uiAdminScreen .bg-\[\#161f30\]{background:#fff!important;border-color:var(--line)!important;box-shadow:var(--shadow)!important;border-radius:18px!important}
+#uiEmpScreen [class*=bg-\[\'#0d1522\'\]],#uiSupScreen [class*=bg-\[\'#0d1522\'\]],#uiAdminScreen [class*=bg-\[\'#0d1522\'\]],#uiEmpScreen .bg-\[\#0d1522\],#uiSupScreen .bg-\[\#0d1522\],#uiAdminScreen .bg-\[\#0d1522\]{background:#f6f8fc!important;border-color:#e4eaf3!important;color:var(--ink)!important}
+#uiEmpScreen h1,#uiEmpScreen h2,#uiEmpScreen h3,#uiSupScreen h1,#uiSupScreen h2,#uiSupScreen h3,#uiAdminScreen h1,#uiAdminScreen h2,#uiAdminScreen h3{color:#182a49!important}#uiEmpScreen p,#uiSupScreen p,#uiAdminScreen p,#uiEmpScreen span,#uiSupScreen span,#uiAdminScreen span,#uiEmpScreen label,#uiSupScreen label,#uiAdminScreen label{ text-shadow:none!important}#uiEmpScreen .text-white,#uiSupScreen .text-white,#uiAdminScreen .text-white{color:#1c2d4b!important}#uiEmpScreen .text-slate-300,#uiEmpScreen .text-slate-400,#uiSupScreen .text-slate-300,#uiSupScreen .text-slate-400,#uiAdminScreen .text-slate-300,#uiAdminScreen .text-slate-400{color:#718096!important}#uiEmpScreen input,#uiEmpScreen select,#uiEmpScreen textarea,#uiSupScreen input,#uiSupScreen select,#uiSupScreen textarea,#uiAdminScreen input,#uiAdminScreen select,#uiAdminScreen textarea{background:#f8faff!important;color:#1c2d4b!important;border-color:#dfe6f0!important;border-radius:11px!important}#uiEmpScreen button,#uiSupScreen button,#uiAdminScreen button{border-radius:11px}
+/* Keep semantic action colors */
+#uiEmpClockInBtn,#uiSupClockInBtn{background:linear-gradient(135deg,#0ba77c,#07875f)!important;color:#fff!important;box-shadow:0 8px 18px #07966f26!important}#uiEmpClockOutBtn,#uiSupClockOutBtn{background:linear-gradient(135deg,#e45b6e,#c83d55)!important;color:#fff!important}#uiEmpClockInBtn *,#uiEmpClockOutBtn *,#uiSupClockInBtn *,#uiSupClockOutBtn *{color:#fff!important}#uiEmpBottomNav{background:rgba(255,255,255,.97)!important;border-top:1px solid var(--line)!important;box-shadow:0 -5px 20px #2636530d!important}#uiEmpBottomNav button{color:#64748b!important}#uiEmpBottomNav button.text-cyan-400,#uiEmpBottomNav button.border-cyan-400{color:var(--blue)!important;border-color:var(--blue)!important}
+#uiEmpMap,#uiSupMap{border-radius:16px!important;overflow:hidden;border:1px solid var(--line)!important;min-height:220px}#uiEmpMenuPanel,#uiEmpProfilePanel{background:#fff!important;color:var(--ink)!important;border:1px solid var(--line)!important;box-shadow:0 -15px 45px #182a4922!important;border-radius:22px 22px 0 0!important}
+/* Supervisor and admin tab strips */
+#uiSupScreen [id^=uiSupTab],#uiAdminScreen [id^=uiAdminTab]{border:1px solid var(--line)!important;background:#f5f7fc!important;color:#52627c!important;padding:10px 14px!important;border-radius:10px!important}#uiSupScreen [id^=uiSupTab].bg-cyan-500,#uiAdminScreen [id^=uiAdminTab].bg-cyan-500{background:var(--blue)!important;color:#fff!important;border-color:var(--blue)!important}
+#uiAdminScreen{max-width:1600px!important}#uiAdminScreen .ui-admin-panel{align-items:start}#uiAdminScreen button.bg-cyan-500,#uiSupScreen button.bg-cyan-500{background:var(--blue)!important;color:#fff!important}#uiAdminScreen button.bg-cyan-500:hover,#uiSupScreen button.bg-cyan-500:hover{background:var(--blue2)!important}#uiAdminScreen .border-slate-800,#uiSupScreen .border-slate-800,#uiEmpScreen .border-slate-800{border-color:var(--line)!important}
+/* dialogs retain original IDs and handlers */
+#uiConfirmModal>div,#uiSelfieModal>div,#uiEditLogModal>div,#uiEditEmpModal>div,#uiEditSiteModal>div{background:#fff!important;color:var(--ink)!important;border:1px solid var(--line)!important;border-radius:22px!important;box-shadow:0 24px 70px #14213d35!important}#uiConfirmModal h3,#uiSelfieModal h3,#uiEditLogModal h3,#uiEditEmpModal h3,#uiEditSiteModal h3{color:var(--ink)!important}#uiConfirmDetails{background:#f6f8fc!important;border-color:var(--line)!important}#uiConfirmDetails span:last-child{color:var(--ink)!important}
+@media(min-width:768px){#uiEmpScreen>div,#uiSupScreen>div,#uiAdminScreen>div{border-radius:20px}#uiEmpBottomNav{max-width:760px;margin:18px auto 0;border:1px solid var(--line)!important;border-radius:14px!important;overflow:hidden;position:static!important}}
+@media(max-width:767px){body>header{height:66px!important;padding:0 13px!important}body>header h1{font-size:12px!important}body>header p{font-size:9px!important}#uiHeaderClock{font-size:10px!important}#uiEmpScreen,#uiSupScreen,#uiAdminScreen{padding:12px 10px 88px!important}#uiLoginScreen{min-height:calc(100vh - 66px)!important}#uiEmpBottomNav{padding-bottom:env(safe-area-inset-bottom)!important}#uiEmpScreen .grid,#uiSupScreen .grid,#uiAdminScreen .grid{min-width:0}#uiEmpMap,#uiSupMap{min-height:190px}}
+@media(min-width:1100px){#uiEmpScreen>div,#uiSupScreen>div,#uiAdminScreen>div{max-width:1440px;margin-left:auto;margin-right:auto}#uiAdminScreen .ui-admin-panel{gap:22px!important}}
+</style>
 </head>
 <body class="bg-[#0d1522] text-slate-100 min-h-screen font-sans antialiased selection:bg-cyan-500/30 selection:text-cyan-200">
 
@@ -312,7 +151,7 @@
     </div>
   </section>
 
-  <!-- ==================== EMPLOYEE VIEW (Mobile-First + Desktop Centered) ==================== -->
+  <!-- ==================== EMPLOYEE WORKSPACE (New responsive interface; original controls retained) ==================== -->
   <section id="uiEmpScreen" class="hidden min-h-[calc(100vh-64px)] flex flex-col items-center justify-start md:py-6 px-0 md:px-4 pb-20">
     <div class="w-full max-w-md bg-[#111927] md:border md:border-slate-800 md:rounded-3xl shadow-2xl overflow-hidden flex flex-col min-h-[calc(100vh-64px)] md:min-h-[680px] relative">
 
@@ -515,7 +354,7 @@
     </button>
   </div>
 
-  <!-- ==================== SUPERVISOR VIEW (Sidebar Desktop + Bottom Nav Mobile) ==================== -->
+  <!-- ==================== SUPERVISOR WORKSPACE (New responsive interface; original controls retained) ==================== -->
   <section id="uiSupScreen" class="hidden min-h-[calc(100vh-64px)] pb-16 lg:pb-6">
     <div class="max-w-7xl mx-auto px-4 md:px-6 py-4 md:py-6 space-y-4">
       <div class="bg-[#161f30] border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
@@ -714,7 +553,7 @@
     </nav>
   </section>
 
-  <!-- ==================== ADMIN DASHBOARD (Sidebar + KPI Grid + Map & Logs) ==================== -->
+  <!-- ==================== ADMIN WORKSPACE (New responsive interface; original controls retained) ==================== -->
   <section id="uiAdminScreen" class="hidden min-h-[calc(100vh-64px)]">
     <div class="flex flex-col lg:flex-row min-h-[calc(100vh-64px)]">
 
