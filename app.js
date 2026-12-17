@@ -3236,9 +3236,11 @@ async function loadAdminDashboard() {
   const isHolToday = (holidays || []).some(h => h.holiday_date === today && !h.location_id);
   const isSunToday = isSundayDateStr(today);
 
-  document.getElementById('uiKpiStaff').innerText = reportable.length;
+    document.getElementById('uiKpiStaff').innerText = reportable.length;
   document.getElementById('uiKpiPresent').innerText = todayLogs?.length || 0;
   document.getElementById('uiKpiLeave').innerText = isHolToday || isSunToday ? 0 : Math.max(0, reportable.length - (todayLogs?.length || 0));
+  const sitesKpiEl = document.getElementById('uiKpiSites');
+  if (sitesKpiEl) sitesKpiEl.innerText = adminSitesCache.length;
   document.getElementById('uiKpiHolidays').innerText = holidays?.length || 0;
   document.getElementById('uiAdminDayStatus').innerText = isHolToday ? 'Holiday' : isSunToday ? 'Sunday' : 'Working Day';
 

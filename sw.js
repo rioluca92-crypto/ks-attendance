@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ks-electro-attendance-v5';
+const CACHE_NAME = 'ks-electro-attendance-v7';
 const ASSETS = [
   './',
   './index.html',
