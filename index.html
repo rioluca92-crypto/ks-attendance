@@ -9,8 +9,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>KS Electro Solutions — Field &amp; Site Attendance</title>
   <link rel="manifest" href="./manifest.json" />
-  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
-  <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./ks-logo.png" />
+  <link rel="apple-touch-icon" sizes="192x192" href="./ks-logo.png" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
     * {
@@ -44,6 +44,160 @@
     ::-webkit-scrollbar-track { background: #0f172a; }
     ::-webkit-scrollbar-thumb { background: #334155; border-radius: 999px; }
     ::-webkit-scrollbar-thumb:hover { background: #475569; }
+
+    /* KS Electro Solutions responsive visual system — presentation only.
+       Existing element IDs, inline handlers, application logic and data flow remain intact. */
+    :root {
+      color-scheme: dark;
+      --ks-bg: #081321;
+      --ks-panel: #111f31;
+      --ks-panel-2: #17283d;
+      --ks-line: rgba(148, 163, 184, .17);
+      --ks-cyan: #22d3ee;
+      --ks-green: #34d399;
+      --ks-amber: #fbbf24;
+    }
+    html { scroll-behavior: smooth; }
+    body {
+      background:
+        radial-gradient(ellipse at 12% -12%, rgba(14,165,233,.13), transparent 38%),
+        radial-gradient(ellipse at 92% 8%, rgba(245,158,11,.08), transparent 30%),
+        var(--ks-bg) !important;
+      color: #e5edf7;
+    }
+    body, button, input, select, textarea { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    button { min-height: 38px; transition: transform .16s ease, filter .16s ease, box-shadow .16s ease; }
+    button:not(:disabled):active { transform: translateY(1px) scale(.99); }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--ks-cyan); outline-offset: 2px;
+    }
+    input, select, textarea {
+      max-width: 100%; min-width: 0; background-color: #0b1727 !important;
+      border-color: rgba(148,163,184,.25) !important;
+    }
+    input:focus, select:focus, textarea:focus { border-color: rgba(34,211,238,.8) !important; box-shadow: 0 0 0 3px rgba(34,211,238,.1); }
+    header.sticky {
+      background: rgba(8,19,33,.92) !important; border-color: rgba(34,211,238,.16) !important;
+      box-shadow: 0 8px 28px rgba(0,0,0,.22); backdrop-filter: blur(18px);
+    }
+    header img { object-fit: contain !important; background: #fff !important; }
+    .bg-\[\#161f30\], .bg-\[\#111927\], .bg-\[\#1a2436\] {
+      border-color: var(--ks-line) !important;
+      box-shadow: 0 12px 32px rgba(0,0,0,.14);
+    }
+    .rounded-2xl, .rounded-3xl { border-radius: 18px !important; }
+    .rounded-xl { border-radius: 13px !important; }
+    .bg-emerald-500, .bg-\[\#10b981\] { box-shadow: 0 8px 22px rgba(16,185,129,.16); }
+    .bg-cyan-500 { box-shadow: 0 8px 22px rgba(6,182,212,.14); }
+    .leaflet-container { border-radius: inherit; }
+
+    /* Sign-in */
+    #uiLoginScreen > div {
+      border: 1px solid rgba(34,211,238,.2) !important;
+      background: linear-gradient(145deg, rgba(20,37,57,.98), rgba(10,22,37,.98)) !important;
+      box-shadow: 0 24px 70px rgba(0,0,0,.38), 0 0 0 1px rgba(251,191,36,.035) inset !important;
+    }
+    #uiLoginScreen img { object-fit: contain !important; background: #fff; }
+
+    /* Employee — phone-first, then a two-column tablet / workstation layout. */
+    #uiEmpScreen > div:first-child {
+      border-color: rgba(34,211,238,.18) !important;
+      background: linear-gradient(155deg, #102036 0%, #0b1728 70%) !important;
+    }
+    #uiEmpScreen .relative.w-full.h-48 { min-height: 220px; }
+    #uiEmpBottomNav { padding-bottom: env(safe-area-inset-bottom); background: rgba(8,19,33,.96) !important; border-color: var(--ks-line) !important; }
+    #uiEmpBottomNav button, #uiSupBottomNav button { min-height: 54px; }
+
+    /* Supervisor workspace */
+    #uiSupScreen > div { max-width: 1440px; }
+    #uiSupScreen > div > .bg-\[\#161f30\]:first-child {
+      background: linear-gradient(105deg, rgba(17,39,60,.98), rgba(17,31,49,.98)) !important;
+      border-color: rgba(34,211,238,.2) !important;
+    }
+    #uiSupBottomNav { padding-bottom: env(safe-area-inset-bottom); background: rgba(8,19,33,.96) !important; }
+
+    /* Admin — stronger navigation, clear dashboard hierarchy and readable data grids. */
+    #uiAdminScreen > div > aside {
+      background: rgba(11,25,42,.96) !important; border-color: var(--ks-line) !important;
+    }
+    #uiAdminScreen > div > main { min-width: 0; }
+    #uiAdminScreen .ui-admin-panel > .bg-\[\#161f30\],
+    #uiSupScreen .ui-sup-panel { border-color: var(--ks-line) !important; }
+    #uiAdminLogsList, #uiSupSiteLogsList { min-width: 0; }
+    #uiAdminScreen table { width: 100%; }
+
+    /* Consistent status and action affordances */
+    .text-emerald-400 { color: #4adea7 !important; }
+    .text-cyan-400 { color: #48d9ef !important; }
+    .text-amber-400 { color: #f8c45a !important; }
+    .border-slate-800, .border-slate-700 { border-color: var(--ks-line) !important; }
+
+    @media (min-width: 640px) {
+      #uiEmpScreen { padding-left: 16px; padding-right: 16px; }
+      #uiEmpScreen > div:first-child { border-radius: 24px; }
+    }
+    @media (min-width: 768px) {
+      #uiEmpScreen > div:first-child { max-width: 900px; min-height: 650px; }
+      #uiEmpScreen > div:first-child > .p-4.space-y-3\.5.flex-1,
+      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] {
+        display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); align-content: start; gap: 16px;
+      }
+      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] > :first-child,
+      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] > :nth-child(3) { grid-column: 1 / -1; }
+      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] > :nth-child(2) { align-self: start; }
+      #uiEmpScreen .relative.w-full.h-48 { height: 100%; min-height: 245px; }
+      #uiSupScreen > div { padding-left: 24px; padding-right: 24px; }
+      #uiSupLandingSec { grid-template-columns: repeat(12,minmax(0,1fr)); }
+      #uiSupLandingSec > :first-child { grid-column: span 8 / span 8; }
+      #uiSupLandingSec > :nth-child(2) { grid-column: span 4 / span 4; }
+      #uiSupMenuSec .ui-sup-panel { max-width: none; }
+      #uiAdminScreen > div > aside { width: 210px; }
+      #uiAdminScreen > div > aside nav { grid-template-columns: 1fr 1fr; }
+      #uiAdminScreen > div > main { padding: 24px; }
+    }
+    @media (min-width: 1024px) {
+      #uiEmpScreen { align-items: stretch; padding: 28px 32px; }
+      #uiEmpScreen > div:first-child { max-width: 1180px; width: 100%; margin: 0 auto; min-height: 650px; }
+      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] {
+        grid-template-columns: minmax(0,1.1fr) minmax(360px,.9fr); padding: 24px !important; gap: 18px;
+      }
+      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] > :first-child { grid-column: 1; }
+      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] > :nth-child(2) { grid-column: 1; }
+      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] > :nth-child(3) { grid-column: 1 / -1; }
+      #uiEmpScreen > div:first-child > div[class~="space-y-3.5"] > :nth-child(4) { grid-column: 2; grid-row: 1 / span 2; min-height: 100%; }
+      #uiEmpScreen .relative.w-full.h-48 { min-height: 340px; height: 100%; }
+      #uiSupScreen > div { max-width: 1440px; }
+      #uiSupLandingSec { grid-template-columns: repeat(12,minmax(0,1fr)); }
+      #uiSupLandingSec > :first-child { grid-column: span 8 / span 8; }
+      #uiSupLandingSec > :nth-child(2) { grid-column: span 4 / span 4; }
+      #uiAdminScreen > div > aside { width: 248px; }
+      #uiAdminScreen > div > aside nav { grid-template-columns: 1fr; }
+    }
+    @media (min-width: 1280px) {
+      #uiAdminScreen > div > main { padding: 30px 34px; }
+    }
+    @media (max-width: 639px) {
+      header.sticky { padding-left: 12px !important; padding-right: 12px !important; }
+      header h1 { font-size: 12px !important; letter-spacing: .035em !important; }
+      header p { font-size: 9px !important; }
+      #uiLogoutBtn, #uiSyncBtn { padding: 7px 9px !important; font-size: 10px !important; }
+      #uiEmpScreen > div:first-child { border-radius: 0 !important; min-height: calc(100dvh - 64px); }
+      #uiEmpScreen .p-4 { padding: 14px !important; }
+      #uiSupScreen > div { padding-left: 12px; padding-right: 12px; }
+      #uiSupScreen > div > .bg-\[\#161f30\]:first-child { align-items: flex-start; }
+      #uiSupScreen > div > .bg-\[\#161f30\]:first-child > div:last-child { width: 100%; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
+      #uiSupScreen > div > .bg-\[\#161f30\]:first-child button { padding-left: 7px; padding-right: 7px; font-size: 10px; }
+      #uiAdminScreen > div > aside { padding: 10px !important; }
+      #uiAdminScreen > div > aside nav { grid-template-columns: repeat(2,minmax(0,1fr)); }
+      #uiAdminScreen > div > aside nav button { min-height: 42px; font-size: 10px; }
+      #uiAdminScreen > div > main { padding: 13px !important; }
+      #uiAdminScreen .grid.grid-cols-2 > *, #uiSupScreen .grid.grid-cols-4 > * { min-width: 0; }
+      .overflow-x-auto { -webkit-overflow-scrolling: touch; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
+    }
+
   </style>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -57,7 +211,7 @@
   <header class="sticky top-0 z-40 h-16 bg-[#111927]/95 backdrop-blur border-b border-slate-800/90 px-4 md:px-6 flex items-center justify-between gap-3">
     <div class="flex items-center gap-3 min-w-0">
       <div class="relative shrink-0">
-        <img src="./icon-192.png" alt="KS Electro Solutions" class="w-10 h-10 rounded-xl object-cover bg-slate-900 p-0.5 ring-1 ring-amber-400/40" />
+        <img src="./ks-logo.png" alt="KS Electro Solutions" class="w-10 h-10 rounded-xl object-cover bg-slate-900 p-0.5 ring-1 ring-amber-400/40" />
         <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#111927] absolute -bottom-0.5 -right-0.5"></span>
       </div>
       <div class="min-w-0">
@@ -121,7 +275,7 @@
     <div class="w-full max-w-md bg-[#161f30] border border-slate-800 rounded-2xl p-6 md:p-8 shadow-2xl">
       <div class="flex flex-col items-center text-center pb-5 mb-5 border-b border-slate-800">
         <div class="w-16 h-16 rounded-2xl bg-slate-900 p-1 ring-2 ring-amber-400/50 mb-3">
-          <img src="./icon-192.png" alt="KS Electro Solutions Logo" class="w-full h-full rounded-xl object-cover" />
+          <img src="./ks-logo.png" alt="KS Electro Solutions Logo" class="w-full h-full rounded-xl object-cover" />
         </div>
         <p class="text-[11px] font-bold uppercase tracking-widest text-amber-400">⚡ KS Electro Solutions</p>
         <h2 class="text-xl font-extrabold text-white mt-1">Site Attendance Sign In</h2>
