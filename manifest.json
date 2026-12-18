@@ -1,15 +1,60 @@
 {
-  "name": "KS Electro Solutions — Field & Site Attendance",
-  "short_name": "KS Attendance",
-  "description": "Field and site workforce attendance for KS Electro Solutions",
+  "id": "./index.html",
+  "name": "KS Electro Solutions Attendance",
+  "short_name": "KS Electro",
+  "description": "Field & Site Attendance Portal for KS Electro Solutions",
   "start_url": "./index.html",
   "scope": "./",
+  "lang": "en-IN",
+  "dir": "ltr",
   "display": "standalone",
+  "display_override": ["standalone", "window-controls-overlay"],
   "orientation": "any",
-  "background_color": "#f3f6fa",
-  "theme_color": "#2358d5",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "categories": ["business", "productivity", "utilities"],
+  "launch_handler": {
+    "client_mode": "focus-existing"
+  },
   "icons": [
-    {"src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
-    {"src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Clock In / Out",
+      "short_name": "Clock",
+      "description": "Open attendance clock screen",
+      "url": "./index.html",
+      "icons": [
+        {
+          "src": "./icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
   ]
 }
