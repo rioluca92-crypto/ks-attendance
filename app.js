@@ -4299,70 +4299,96 @@ function styleSummarySheet(ws, totalRows) {
   }
 }
 
-async function exportSiteWorkbook() {
-  if (typeof XLSX === 'undefined') return alert('Excel library unavailable.');
-  const today = getISTDateString();
-  const startDate = document.getElementById('uiExportFrom')?.value || `${today.slice(0, 7)}-01`;
-  const endDate = document.getElementById('uiExportTo')?.value || today;
-  if (startDate > endDate) return alert('From Date cannot be after To Date.');
-
-  const { staffReports } = await fetchRangeReportData(startDate, endDate);
-  const wb = XLSX.utils.book_new();
-  const usedNames = new Set();
-
-  function addStyledSheet(rows, desiredName, styler) {
-    let base = sanitizeSheetName(desiredName, 'Sheet');
-    let candidate = base;
-    let idx = 2;
-    while (usedNames.has(candidate.toLowerCase())) {
-      const suffix = ` (${idx})`;
-      candidate = `${base.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
-      idx += 1;
-    }
-    usedNames.add(candidate.toLowerCase());
-    const ws = XLSX.utils.aoa_to_sheet(rows);
-    if (typeof styler === 'function') styler(ws, rows.length);
-    XLSX.utils.book_append_sheet(wb, ws, candidate);
-  }
-
-  // Tab 1: Monthly Timesheet Matrix (Reference Sheet Format with In, Out, OT & Totals)
-  const matrix = buildMatrixTimesheetData(staffReports, startDate, endDate);
-  addStyledSheet(matrix.rows, 'Monthly Timesheets', ws => styleMatrixTimesheet(ws, matrix));
-
-  // Tab 2: Consolidated All-Staff Summary
-  const summaryRows = buildSummarySheetRows(staffReports, startDate, endDate);
-  addStyledSheet(summaryRows, 'All Staff Summary', styleSummarySheet);
-
-  // Individual Staff Tabs
-  staffReports.forEach(rep => {
-    const rows = buildStaffSheetRows(rep, startDate, endDate);
-    addStyledSheet(rows, `${rep.emp.emp_code} ${rep.emp.full_name}`, styleStaffSheet);
-  });
-
-  XLSX.writeFile(wb, `KS_Attendance_${startDate}_to_${endDate}.xlsx`);
-}
-
-async function exportCSV() {
-  const today = getISTDateString();
-  const startDate = document.getElementById('uiExportFrom')?.value || `${today.slice(0, 7)}-01`;
-  const endDate = document.getElementById('uiExportTo')?.value || today;
-  if (startDate > endDate) return alert('From Date cannot be after To Date.');
-
-  const { staffReports } = await fetchRangeReportData(startDate, endDate);
-  const matrix = buildMatrixTimesheetData(staffReports, startDate, endDate);
-
-  const csvContent =
-    '\uFEFF' +
-    matrix.rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
-
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+function triggerReportBlobDownload(blob, fileName) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.setAttribute('download', `KS_Attendance_${startDate}_to_${endDate}.csv`);
+  link.download = fileName;
+  link.style.display = 'none';
   document.body.appendChild(link);
   link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+
+  // Delay cleanup so Android Chrome and other mobile browsers can begin the download.
+  setTimeout(() => {
+    link.remove();
+    URL.revokeObjectURL(url);
+  }, 1500);
 }
 
+async function exportSiteWorkbook() {
+  if (typeof XLSX === 'undefined' || typeof XLSX.write !== 'function') {
+    return showPunchToast('Excel library unavailable. Refresh the page and try again.');
+  }
+
+  try {
+    const today = getISTDateString();
+    const startDate = document.getElementById('uiExportFrom')?.value || `${today.slice(0, 7)}-01`;
+    const endDate = document.getElementById('uiExportTo')?.value || today;
+    if (startDate > endDate) return showPunchToast('From Date cannot be after To Date.');
+
+    const { staffReports } = await fetchRangeReportData(startDate, endDate);
+    const wb = XLSX.utils.book_new();
+    const usedNames = new Set();
+
+    function addStyledSheet(rows, desiredName, styler) {
+      let base = sanitizeSheetName(desiredName, 'Sheet');
+      let candidate = base;
+      let idx = 2;
+      while (usedNames.has(candidate.toLowerCase())) {
+        const suffix = ` (${idx})`;
+        candidate = `${base.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
+        idx += 1;
+      }
+      usedNames.add(candidate.toLowerCase());
+      const ws = XLSX.utils.aoa_to_sheet(rows);
+      if (typeof styler === 'function') styler(ws, rows.length);
+      XLSX.utils.book_append_sheet(wb, ws, candidate);
+    }
+
+    // Tab 1: Monthly Timesheet Matrix (Reference Sheet Format with In, Out, OT & Totals)
+    const matrix = buildMatrixTimesheetData(staffReports, startDate, endDate);
+    addStyledSheet(matrix.rows, 'Monthly Timesheets', ws => styleMatrixTimesheet(ws, matrix));
+
+    // Tab 2: Consolidated All-Staff Summary
+    const summaryRows = buildSummarySheetRows(staffReports, startDate, endDate);
+    addStyledSheet(summaryRows, 'All Staff Summary', styleSummarySheet);
+
+    // Individual Staff Tabs
+    staffReports.forEach(rep => {
+      const rows = buildStaffSheetRows(rep, startDate, endDate);
+      addStyledSheet(rows, `${rep.emp.emp_code} ${rep.emp.full_name}`, styleStaffSheet);
+    });
+
+    const fileData = XLSX.write(wb, { bookType: 'xlsx', type: 'array', compression: true });
+    const blob = new Blob([fileData], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    });
+    triggerReportBlobDownload(blob, `KS_Attendance_${startDate}_to_${endDate}.xlsx`);
+    showPunchToast('Timesheet Excel download started.');
+  } catch (err) {
+    console.error('Timesheet Excel export failed:', err);
+    showPunchToast(err?.message || 'Could not generate the Excel timesheet.');
+  }
+}
+
+async function exportCSV() {
+  try {
+    const today = getISTDateString();
+    const startDate = document.getElementById('uiExportFrom')?.value || `${today.slice(0, 7)}-01`;
+    const endDate = document.getElementById('uiExportTo')?.value || today;
+    if (startDate > endDate) return showPunchToast('From Date cannot be after To Date.');
+
+    const { staffReports } = await fetchRangeReportData(startDate, endDate);
+    const matrix = buildMatrixTimesheetData(staffReports, startDate, endDate);
+    const csvContent =
+      '\\uFEFF' +
+      matrix.rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    triggerReportBlobDownload(blob, `KS_Attendance_${startDate}_to_${endDate}.csv`);
+    showPunchToast('Timesheet CSV download started.');
+  } catch (err) {
+    console.error('Timesheet CSV export failed:', err);
+    showPunchToast(err?.message || 'Could not generate the CSV timesheet.');
+  }
+}
